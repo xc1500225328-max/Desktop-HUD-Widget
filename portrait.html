@@ -3020,7 +3020,19 @@ async function refreshMcpStatus() {
   } catch (_) {}
 }
 
-async function refreshMsgSessions() {
+/* 会话清单是 86+ 条的全量扫描，SSE 每条 messages 事件都触发一次会被放大成
+   高频重扫。这里做 in-flight 合并 + 400ms 尾部防抖：同一时间最多一次请求，
+   突发事件在静默 400ms 后只补一次最新查询。 */
+let msgSessionsInFlight = false;
+let msgSessionsTimer = null;
+function refreshMsgSessions() {
+  if (msgSessionsTimer) clearTimeout(msgSessionsTimer);
+  msgSessionsTimer = setTimeout(pullMsgSessions, 400);
+}
+async function pullMsgSessions() {
+  msgSessionsTimer = null;
+  if (msgSessionsInFlight) return;
+  msgSessionsInFlight = true;
   try {
     const d = await getJSON("/api/msg/sessions");
     if (d && Array.isArray(d.sessions)) {
@@ -3028,7 +3040,10 @@ async function refreshMsgSessions() {
       if (studioView && lastAgentsSnap) renderAgents(lastAgentsSnap, { observe: false });
       renderOrbit();
     }
-  } catch (_) {}
+  } catch (_) {
+  } finally {
+    msgSessionsInFlight = false;
+  }
 }
 
 /* ---------- 常用 Prompt + 剪贴板历史 ---------- */
@@ -3522,13 +3537,15 @@ const VoiceAgents = (() => {
     for (const m of fresh) {
       const from = norm(m.from_client);
       const to = norm(m.to_client);
+      // 用户在仪表盘上的操作不是"跨 Agent 协作事件"：from_client 为 user 时，
+      // 之前的 cross 判定（user ≠ deepseek）会误判成派单，导致用户自己发一条消息
+      // 就给接收方播"接收任务"音，还会把协作态开关打开、连带放大后续完成音。
+      // 这里直接跳过：不播报，也不参与协作态进入判定。
+      if (from === "user") continue;
       const cross = from && to && from !== to;
       if (cross) enterCoop("跨客户端派单");
       // 只播跨客户端派单：发出方 dispatch，接收方 receive
       if (!cross) continue;
-      if (m.channel !== "mcp_inbox" && m.channel !== "cli" && m.channel !== undefined) {
-        // 未知通道按普通消息处理，不拦
-      }
       speak(from, "dispatch");
       speak(to, "receive");
     }
@@ -4083,7 +4100,31 @@ function bindEvents() {
       const w = await postJSON("/api/weather/city", { city });
       renderWeather(w);
     } catch (_) {}
+    // 接口现在立即返回 loading 态（真正抓取在后台线程），必须短暂轮询才能看到结果。
+    // 之前这里不轮询、而常规轮询周期是 10 分钟，导致"改完城市一直显示获取中"。
+    pollWeatherUntilSettled();
   };
+
+  function pollWeatherUntilSettled() {
+    if (window.__weatherPollTimer) clearInterval(window.__weatherPollTimer);
+    let tries = 0;
+    window.__weatherPollTimer = setInterval(async () => {
+      tries++;
+      try {
+        const d = await getJSON("/api/weather");
+        renderWeather(d);
+        // ok/offline 都是终态；loading 继续等，最多等约 20 秒
+        if (d && d.status !== "loading") {
+          clearInterval(window.__weatherPollTimer);
+          window.__weatherPollTimer = null;
+        }
+      } catch (_) {}
+      if (tries >= 10) {
+        clearInterval(window.__weatherPollTimer);
+        window.__weatherPollTimer = null;
+      }
+    }, 2000);
+  }
   $("btnSaveCity").addEventListener("click", saveCity);
   $("cityInput").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") saveCity();
@@ -4346,7 +4387,7 @@ function boot() {
   tickClock();
   setInterval(tickClock, 1000);
   setInterval(refreshClipboard, 3000);
-  setInterval(refreshWeather, 600000);
+  setInterval(refreshWeather, 180000);
   setInterval(refreshMcpStatus, 15000);
   setInterval(refreshMsgSessions, 8000);
   setInterval(() => renderOrbit(), 5000);

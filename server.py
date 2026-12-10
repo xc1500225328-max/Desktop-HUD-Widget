@@ -2857,6 +2857,10 @@ class PortraitStore:
         self._weather_ts = 0.0
         self._geo_cache = None
         self._geo_ts = 0.0
+        # city_override 的地理编码结果与 IP 定位结果分别落盘/缓存，避免每次刷新都重解析
+        self._geo_by_city = {}   # "<city>" -> {"geo": {...}, "ts": ...}
+        self._geo_ip = None      # {"geo": {...}, "ts": ...}
+        self._geo_dirty = False
 
         self._load_file()
         self._init_win32_clip()
@@ -2875,6 +2879,43 @@ class PortraitStore:
             raw = json.loads(self.data_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 self._city_override = str(raw.get("weather_city") or "").strip()
+                # 恢复地理编码缓存（重启后无需重新解析城市坐标）
+                gc = raw.get("geo_cache")
+                if isinstance(gc, dict):
+                    by_city = gc.get("by_city")
+                    if isinstance(by_city, dict):
+                        now_ts = time.time()
+                        for k, v in by_city.items():
+                            if not isinstance(v, dict) or not isinstance(v.get("geo"), dict):
+                                continue
+                            ts = to_float(v.get("ts"), 0) or 0
+                            if now_ts - ts >= 86400:
+                                continue
+                            try:
+                                geo = {
+                                    "city": str(v["geo"].get("city") or ""),
+                                    "lat": float(v["geo"]["lat"]),
+                                    "lon": float(v["geo"]["lon"]),
+                                }
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            if geo["city"]:
+                                self._geo_by_city[str(k)] = {"geo": geo, "ts": ts}
+                    ip = gc.get("ip")
+                    if isinstance(ip, dict) and isinstance(ip.get("geo"), dict):
+                        ts = to_float(ip.get("ts"), 0) or 0
+                        if time.time() - ts < 21600:
+                            try:
+                                geo = {
+                                    "city": str(ip["geo"].get("city") or ""),
+                                    "lat": float(ip["geo"]["lat"]),
+                                    "lon": float(ip["geo"]["lon"]),
+                                }
+                                self._geo_ip = {"geo": geo, "ts": ts}
+                                self._geo_cache = dict(geo)
+                                self._geo_ts = ts
+                            except (KeyError, TypeError, ValueError):
+                                pass
                 if isinstance(raw.get("prompts"), list) and raw["prompts"]:
                     self._prompts = [
                         {
@@ -2953,6 +2994,10 @@ class PortraitStore:
         try:
             payload = {
                 "weather_city": self._city_override,
+                "geo_cache": {
+                    "by_city": self._geo_by_city,
+                    "ip": self._geo_ip,
+                },
                 "prompts": self._prompts,
                 "notes": self._notes,
                 # 剪贴板历史此前未落盘，导致每次重启都清空；这里一并持久化。
@@ -3210,26 +3255,41 @@ class PortraitStore:
         }
 
     # ---------- 本地天气缓存（Open-Meteo，免 Key，离线安全回退） ----------
-    @staticmethod
-    def _http_json(url, timeout=4.5):
+    # 天气 API 全是公网直连服务，走本机 HTTP 代理（如 127.0.0.1:7890）实测反而更慢：
+    # 实测 forecast 直连 1.6~3.0s vs 走代理 1.7~3.6s，geocoding 最差 5.4s。
+    # 这里固定用空 ProxyHandler 的 opener 直连，不受 HTTP(S)_PROXY 影响。
+    _WEATHER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    @classmethod
+    def _http_json(cls, url, timeout=4.5):
         req = urllib.request.Request(url, headers={"User-Agent": "DesktopDashboard/2.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with cls._WEATHER_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "ignore"))
 
     def _resolve_geo(self, city_override):
         now = time.time()
         if city_override:
+            # 城市级地理编码结果长期稳定，落盘缓存 24 小时，避免每次刷新都多花一次 2s+ 的往返
+            cache_key = city_override.strip().lower()
+            hit = self._geo_by_city.get(cache_key)
+            if hit and (now - hit.get("ts", 0)) < 86400:
+                return dict(hit["geo"])
             u = f"https://geocoding-api.open-meteo.com/v1/search?name={quote(city_override)}&count=1&language=zh&format=json"
             data = self._http_json(u, timeout=4.5)
             res = (data.get("results") or [])
             if res:
                 r0 = res[0]
-                return {
+                geo = {
                     "city": r0.get("name") or city_override,
                     "lat": float(r0["latitude"]),
                     "lon": float(r0["longitude"]),
                 }
+                self._geo_by_city[cache_key] = {"geo": dict(geo), "ts": now}
+                self._geo_dirty = True
+                return geo
             return None
+        if self._geo_ip and (now - self._geo_ip.get("ts", 0)) < 21600:
+            return dict(self._geo_ip["geo"])
         if self._geo_cache and (now - self._geo_ts) < 21600:
             return self._geo_cache
         for url, parser in (
@@ -3247,6 +3307,8 @@ class PortraitStore:
                 if g:
                     self._geo_cache = g
                     self._geo_ts = now
+                    self._geo_ip = {"geo": dict(g), "ts": now}
+                    self._geo_dirty = True
                     return g
             except Exception:
                 continue
@@ -3258,6 +3320,9 @@ class PortraitStore:
         geo = self._resolve_geo(city_override)
         if not geo:
             return None
+        # _geo_by_city 在 _resolve_geo 里写过，这里再锁一下保证 _save_file 读到的是一致快照
+        with self.lock:
+            geo_pairs = {k: dict(v) for k, v in self._geo_by_city.items()}
         u = (
             f"https://api.open-meteo.com/v1/forecast?latitude={geo['lat']:.4f}&longitude={geo['lon']:.4f}"
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
@@ -3265,6 +3330,18 @@ class PortraitStore:
             "&timezone=auto&forecast_days=1"
         )
         data = self._http_json(u, timeout=4.5)
+        w = self._build_weather(data, geo, city_override)
+        # 首次解析出的新城市坐标需要尽快落盘，重启后才不用重解析。
+        # 这里必须在锁内完成，避免与 HTTP 线程的 _save_file 交错写出半截数据。
+        if geo_pairs != self._geo_by_city:
+            with self.lock:
+                if self._geo_dirty:
+                    self._geo_dirty = False
+                    self._save_file()
+        return w
+
+    @staticmethod
+    def _build_weather(data, geo, city_override):
         cur = data.get("current") or {}
         daily = data.get("daily") or {}
         code = int(cur.get("weather_code") or 0)
@@ -3291,17 +3368,22 @@ class PortraitStore:
         }
 
     def _weather_loop(self):
+        fail_streak = 0
         while not self._stop.is_set():
             self._weather_wake.clear()
             wait = 1200.0
             try:
                 w = self._fetch_weather()
                 if w:
+                    fail_streak = 0
                     with self.lock:
                         self._weather = w
                         self._weather_ts = time.time()
                 else:
-                    wait = 180.0
+                    # 拿不到地理坐标（IP 定位与地理编码都失败）：指数退避，避免每 3 分钟撞一次墙
+                    fail_streak += 1
+                    wait = min(180.0 * fail_streak, 600.0)
+                    log("天气定位失败（连续 %d 次），%d 秒后重试" % (fail_streak, int(wait)), "WARN")
                     with self.lock:
                         if not self._weather.get("ok"):
                             self._weather = {
@@ -3311,8 +3393,11 @@ class PortraitStore:
                                 "custom_city": self._city_override,
                                 "desc": "点击设城市或重试",
                             }
-            except Exception:
-                wait = 180.0
+            except Exception as exc:
+                fail_streak += 1
+                wait = min(180.0 * fail_streak, 600.0)
+                log("天气抓取异常（连续 %d 次）：%s: %s，%d 秒后重试"
+                    % (fail_streak, type(exc).__name__, str(exc)[:120], int(wait)), "WARN")
                 with self.lock:
                     if not self._weather.get("ok"):
                         self._weather = {
@@ -3334,6 +3419,7 @@ class PortraitStore:
             self._city_override = c
             self._geo_cache = None
             self._geo_ts = 0.0
+            # 切城市只应让"该城市"重新解析，IP 定位缓存与其它城市的解析结果继续复用
             # 立刻把界面切到"获取中"，避免用户改完城市还盯着旧城市的数值
             prev = self._weather or {}
             self._weather = {

@@ -33,9 +33,9 @@
     "enabled": true,
     "max_passes": 10,
     "require_reply_mode": "when_needed",
-    "allow_active_delivery": false,
+    "allow_active_delivery": true,
     "retention_days": 7,
-    "message_ttl_seconds": 3600,
+    "message_ttl_seconds": 21600,
     "clients": {
       "claude": { "enabled": true },
       "codebuddy": { "enabled": true },
