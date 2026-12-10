@@ -18,6 +18,14 @@ messages-journal.json
 # 开发过程备份快照
 .backup-*/
 
+# 构建产物与中间目录
+.build/
+dist/
+*.staging-*/
+*.old-*/
+DesktopHUD-app/
+widget-host.exe.bak
+
 # 编辑器 / 系统
 .vs/
 .vscode/

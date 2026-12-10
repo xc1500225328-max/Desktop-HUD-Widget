@@ -671,16 +671,32 @@ namespace DesktopWidget
                 Dbg.Log("拉起采集服务（第 " + spawnCount + " 次）");
 
                 string dir = AppDomain.CurrentDomain.BaseDirectory;
-                string server = Path.Combine(dir, "server.py");
-                if (!File.Exists(server)) return false;
 
-                string[] exes = new string[] { "py", "py", "python" };
-                string[] argv = new string[]
+                // 优先用同目录的 server.exe（便携版内置，无需装 Python）；
+                // 没有才回退到本机 Python + server.py（源码运行）。
+                string serverExe = Path.Combine(dir, "server.exe");
+                string serverPy = Path.Combine(dir, "server.py");
+                bool haveExe = File.Exists(serverExe);
+                bool havePy = File.Exists(serverPy);
+                if (!haveExe && !havePy) return false;
+
+                string[] exes;
+                string[] argv;
+                if (haveExe)
                 {
-                    "-3.12 \"" + server + "\" --no-browser",
-                    "-3 \"" + server + "\" --no-browser",
-                    "\"" + server + "\" --no-browser"
-                };
+                    exes = new string[] { serverExe };
+                    argv = new string[] { "--no-browser" };
+                }
+                else
+                {
+                    exes = new string[] { "py", "py", "python" };
+                    argv = new string[]
+                    {
+                        "-3.12 \"" + serverPy + "\" --no-browser",
+                        "-3 \"" + serverPy + "\" --no-browser",
+                        "\"" + serverPy + "\" --no-browser"
+                    };
+                }
                 bool launched = false;
                 for (int i = 0; i < exes.Length; i++)
                 {
@@ -709,7 +725,7 @@ namespace DesktopWidget
                 }
                 if (!launched)
                 {
-                    Dbg.Log("所有 Python 启动方式均失败，详见 server.log");
+                    Dbg.Log("所有启动方式均失败，详见 server.log");
                     return false;
                 }
             }
@@ -777,7 +793,7 @@ namespace DesktopWidget
             catch (Exception ex) { Dbg.Log("KillStale 出错：" + ex.Message); }
         }
 
-        /// <summary>该 pid 是不是「本目录下的 server.py」进程。</summary>
+        /// <summary>该 pid 是不是「本目录下的采集服务」进程（server.exe 或 server.py）。</summary>
         private static bool IsOurServer(int pid)
         {
             try
@@ -789,7 +805,9 @@ namespace DesktopWidget
                     {
                         string cmd = Convert.ToString(mo["CommandLine"]);
                         if (string.IsNullOrEmpty(cmd)) continue;
-                        if (cmd.IndexOf("server.py", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        bool isServer = cmd.IndexOf("server.py", StringComparison.OrdinalIgnoreCase) >= 0
+                                     || cmd.IndexOf("server.exe", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!isServer) continue;
                         string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
                         if (cmd.IndexOf(dir, StringComparison.OrdinalIgnoreCase) >= 0)
                             return true;

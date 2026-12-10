@@ -60,7 +60,23 @@ except ImportError:
 from agent_bus import AgentBus, DEFAULT_MESSAGING_CONFIG
 from mcp_manager import McpManager
 
-BASE_DIR = Path(__file__).resolve().parent
+def _resolve_base_dir():
+    """定位「程序目录」（存放 config.json / *.html / sounds / sensors 的那一层）。
+
+    - 源码运行：本文件所在目录。
+    - PyInstaller 冻结运行（server.exe）：sys.frozen 为真，__file__ 指向
+      sys._MEIPASS 的临时解包目录，写日志、存配置、放 pid 都会落到临时目录，
+      退出即丢。此时取 server.exe 自身所在目录，与源码运行行为一致。
+
+    便携版会把本服务解到 %LOCALAPPDATA% 下的固定目录，因此这里的 BASE_DIR
+    指向那个常驻目录，日志与配置得以跨次保留。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = _resolve_base_dir()
 CONFIG_PATH = BASE_DIR / "config.json"
 DASHBOARD_PATH = BASE_DIR / "dashboard.html"
 PID_PATH = BASE_DIR / "server.pid"
@@ -3923,15 +3939,19 @@ def _acquire_single_instance():
     此前重复启动的第二个实例会先走到 bind 才失败退出，而 stderr 在无窗口
     运行时不可见 —— 托盘点两次就等于"服务无故消失"。这里用命名互斥体在
     【任何采集线程启动之前】就判定，第二个实例直接安静退出并记一行日志。
+
+    互斥体名可用环境变量 DD_SERVER_MUTEX 覆盖，用于同一台机器上并行跑
+    多份实例（便携版解压目录不同、或调试第二份）而不互相顶掉。
     """
     if os.name != "nt":
         return True
     try:
         import ctypes
+        name = os.environ.get("DD_SERVER_MUTEX") or "Local\\DesktopDashboardServer"
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
         kernel32.CreateMutexW.restype = ctypes.c_void_p
-        handle = kernel32.CreateMutexW(None, 0, "Local\\DesktopDashboardServer")
+        handle = kernel32.CreateMutexW(None, 0, name)
         if not handle:
             return True  # 拿不到就放行，不能让保护逻辑把正常启动也挡了
         ERROR_ALREADY_EXISTS = 183

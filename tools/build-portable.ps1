@@ -1,0 +1,204 @@
+﻿# 桌面仪表 · 便携版单文件打包脚本
+# ============================================================================
+# 产出 dist/DesktopHUD-Portable.exe：一个 EXE 双击即用，内含 Python 运行时、
+# 采集服务、WebView2 宿主、前端页面、图标与语音包。目标机无需安装 Python。
+#
+# 用法：
+#   powershell -ExecutionPolicy Bypass -File tools\build-portable.ps1
+#   powershell ... -SkipServerBuild     # 复用已有 .build\dist\server
+#   powershell ... -SkipWidgetBuild     # 复用已有 widget-host.exe
+# ============================================================================
+
+[CmdletBinding()]
+param(
+    [switch]$SkipServerBuild,
+    [switch]$SkipWidgetBuild,
+    [switch]$KeepStage
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$Root    = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Set-Location $Root
+
+$BuildDir = Join-Path $Root '.build'
+$VenvPy   = Join-Path $BuildDir 'venv\Scripts\python.exe'
+$DistDir  = Join-Path $Root 'dist'
+$StageDir = Join-Path $BuildDir 'stage'
+$WorkDir  = Join-Path $BuildDir 'portable'
+
+# 部分环境变量会把 pip / 内网资源绕到不可用代理上，构建期一律禁用
+foreach ($n in 'HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy') {
+    [Environment]::SetEnvironmentVariable($n, $null, 'Process')
+}
+
+function Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
+function Fail($msg) { Write-Host "`n[失败] $msg" -ForegroundColor Red; exit 1 }
+
+# ---------------------------------------------------------------- 前置检查
+Step '检查构建工具链'
+
+$Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $Csc)) { Fail "未找到 .NET Framework 4.x 编译器：$Csc" }
+Write-Host "csc : $Csc"
+
+if (-not (Test-Path $VenvPy)) {
+    Write-Host '构建用虚拟环境不存在，正在创建（Python 3.12）...'
+    & py -3.12 -m venv (Join-Path $BuildDir 'venv')
+    if ($LASTEXITCODE -ne 0) { Fail '创建虚拟环境失败，请确认已安装 Python 3.12。' }
+}
+Write-Host "venv: $VenvPy"
+
+# ---------------------------------------------------------------- server.exe
+if ($SkipServerBuild) {
+    Step '跳过采集服务构建（-SkipServerBuild）'
+    if (-not (Test-Path (Join-Path $BuildDir 'dist\server\server.exe'))) {
+        Fail '未找到 .build\dist\server\server.exe，无法跳过。'
+    }
+} else {
+    Step '构建采集服务 server.exe（PyInstaller 冻结）'
+    & $VenvPy -m PyInstaller --noconfirm --clean --onedir --noconsole --name server `
+        --distpath (Join-Path $BuildDir 'dist') `
+        --workpath (Join-Path $BuildDir 'work') `
+        --specpath (Join-Path $BuildDir 'spec') `
+        --hidden-import psutil --hidden-import agent_bus --hidden-import mcp_manager `
+        --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
+        server.py 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) { Fail 'PyInstaller 构建失败。' }
+}
+$ServerDir = Join-Path $BuildDir 'dist\server'
+if (-not (Test-Path (Join-Path $ServerDir 'server.exe'))) { Fail 'server.exe 未生成。' }
+
+# ------------------------------------------------------------ widget-host.exe
+if ($SkipWidgetBuild) {
+    Step '跳过宿主构建（-SkipWidgetBuild）'
+    if (-not (Test-Path (Join-Path $Root 'widget-host.exe'))) { Fail '未找到 widget-host.exe，无法跳过。' }
+} else {
+    Step '编译 WebView2 宿主 widget-host.exe'
+    # 运行中的宿主会锁住输出文件，先提示并尝试优雅关闭
+    $running = Get-Process -Name 'widget-host' -ErrorAction SilentlyContinue
+    if ($running) {
+        Write-Host '检测到 widget-host 正在运行，正在关闭以便覆盖输出文件...' -ForegroundColor Yellow
+        $running | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch { } }
+        Start-Sleep -Seconds 2
+        Get-Process -Name 'widget-host' -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Milliseconds 500
+    }
+    $outExe = Join-Path $Root 'widget-host.exe'
+    & $Csc /nologo /optimize+ /target:winexe /platform:x64 `
+        "/win32icon:$(Join-Path $Root 'icons\app.ico')" `
+        "/win32manifest:$(Join-Path $Root 'widget-host.manifest')" `
+        "/out:$outExe" `
+        /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+        /r:System.Web.Extensions.dll /r:System.Management.dll `
+        (Join-Path $Root 'widget-host.cs') 2>&1 | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outExe)) {
+        Fail 'widget-host.exe 编译失败（若正在运行请先退出托盘程序）。'
+    }
+}
+
+# ---------------------------------------------------------------- 组装目录
+Step '组装便携运行目录'
+
+if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+
+# 1) 冻结后的采集服务（含 Python 运行时），直接展开到根目录
+Copy-Item (Join-Path $ServerDir '*') $StageDir -Recurse -Force
+
+# 2) 宿主 + 前端 + 资源
+$payloadFiles = @(
+    'widget-host.exe', 'WebView2Loader.dll', 'widget-host.manifest',
+    'widget.html', 'dashboard.html', 'portrait.html', 'mcp.html',
+    'config.json', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md',
+    'start.bat', 'stop.bat'
+)
+foreach ($f in $payloadFiles) {
+    $src = Join-Path $Root $f
+    if (Test-Path $src) { Copy-Item $src $StageDir -Force }
+    else { Write-Host "  [跳过] 缺少 $f" -ForegroundColor DarkYellow }
+}
+
+foreach ($d in 'icons','avatars','sounds','sensors') {
+    $src = Join-Path $Root $d
+    if (Test-Path $src) { Copy-Item $src $StageDir -Recurse -Force }
+}
+
+# 3) 便携版不应包含运行期本机数据
+foreach ($junk in 'widget-host.json','portrait_data.json','messages-journal.json',
+                  'server.log','server.log.1','server.pid','server.port','widget-host.log') {
+    $p = Join-Path $StageDir $junk
+    if (Test-Path $p) { Remove-Item $p -Force }
+}
+
+$stageFiles = Get-ChildItem $StageDir -Recurse -File
+$stageSize = ($stageFiles | Measure-Object Length -Sum).Sum
+Write-Host ("打包内容：{0} 个文件，{1:N1} MB" -f $stageFiles.Count, ($stageSize / 1MB))
+
+# ---------------------------------------------------------------- 压缩载荷
+Step '压缩载荷'
+
+if (Test-Path $WorkDir) { Remove-Item $WorkDir -Recurse -Force }
+New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+$zipPath = Join-Path $WorkDir 'payload.zip'
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $StageDir, $zipPath,
+    [System.IO.Compression.CompressionLevel]::Optimal,
+    $false)
+$zipSize = (Get-Item $zipPath).Length
+Write-Host ("载荷压缩后：{0:N1} MB（压缩率 {1:N0}%）" -f ($zipSize / 1MB), (100 * (1 - $zipSize / $stageSize)))
+
+# -------------------------------------------------------------- 编译启动器
+Step '编译便携版启动器'
+
+$StubExe = Join-Path $WorkDir 'stub.exe'
+& $Csc /nologo /optimize+ /target:winexe /platform:x64 `
+    "/win32icon:$(Join-Path $Root 'icons\app.ico')" `
+    "/out:$StubExe" `
+    /r:System.dll /r:System.Windows.Forms.dll `
+    /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+    (Join-Path $Root 'tools\portable-launcher.cs') 2>&1 | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $StubExe)) { Fail '启动器编译失败。' }
+
+# ------------------------------------------------- 拼接：stub + zip + 尾标
+Step '生成单文件 DesktopHUD-Portable.exe'
+
+if (-not (Test-Path $DistDir)) { New-Item -ItemType Directory -Path $DistDir -Force | Out-Null }
+$OutExe = Join-Path $DistDir 'DesktopHUD-Portable.exe'
+if (Test-Path $OutExe) { Remove-Item $OutExe -Force }
+
+$out = [System.IO.File]::Create($OutExe)
+try {
+    $stubBytes = [System.IO.File]::ReadAllBytes($StubExe)
+    $out.Write($stubBytes, 0, $stubBytes.Length)
+
+    $zipStream = [System.IO.File]::OpenRead($zipPath)
+    try {
+        $buf = New-Object byte[] (128 * 1024)
+        $written = 0L
+        while (($read = $zipStream.Read($buf, 0, $buf.Length)) -gt 0) {
+            $out.Write($buf, 0, $read)
+            $written += $read
+        }
+    } finally { $zipStream.Dispose() }
+
+    $magic = [System.Text.Encoding]::ASCII.GetBytes('DDSFX001')
+    $lenBytes = [BitConverter]::GetBytes([Int64]$written)
+    $out.Write($magic, 0, $magic.Length)
+    $out.Write($lenBytes, 0, $lenBytes.Length)
+} finally { $out.Dispose() }
+
+if (-not $KeepStage) {
+    Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$finalSize = (Get-Item $OutExe).Length
+Write-Host ''
+Write-Host ('产物：{0}' -f $OutExe) -ForegroundColor Green
+Write-Host ('体积：{0:N1} MB' -f ($finalSize / 1MB)) -ForegroundColor Green
+Write-Host ''
+Write-Host '目标机要求：Windows 10 1809+ / Windows 11，需 WebView2 Runtime（Win11 已内置）。' -ForegroundColor Gray
+Write-Host '首次运行解压到：%LOCALAPPDATA%\DesktopHUD\app' -ForegroundColor Gray

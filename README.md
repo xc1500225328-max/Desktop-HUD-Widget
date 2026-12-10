@@ -10,8 +10,40 @@
 
 | 形态 | 入口 | 说明 |
 |---|---|---|
+| **便携版单文件**（零安装） | `DesktopHUD-Portable.exe` | **一个 EXE 双击即用**，内置 Python 运行时与全部资源，目标机无需安装 Python。首次运行自解压到 `%LOCALAPPDATA%\DesktopHUD\app`，之后直接复用 |
 | **桌面小组件**（推荐） | `widget-host.exe` | **WebView2 透明桌面层宿主**，单套前端直出 `widget.html`：逐像素抗锯齿圆角与毛玻璃质感、完整卡片/迷你胶囊双形态、5 档固定比例缩放、4 套主题、自由拖动与点击穿透切换 |
 | 网页版 | `dashboard.html` / `widget.html` | 全屏仪表盘（含**一键管理 Agent MCP** 与互通消息台），或配合 Lively Wallpaper 的透明小卡片 |
+
+---
+
+## 〇、便携版（推荐给「只想用、不想配环境」的人）
+
+从 [Releases](https://github.com/xc1500225328-max/Desktop-HUD-Widget/releases) 下载 `DesktopHUD-Portable.exe`，双击即可。
+
+- **无需安装 Python**：采集服务已冻结为 `server.exe`，Python 运行时随包分发。
+- **单文件分发**：约 14 MB，Python 运行时、前端页面、图标、语音包全部内置。
+- **首次运行**自动解压到 `%LOCALAPPDATA%\DesktopHUD\app`，之后启动直接复用，不再解压。
+- **升级**：直接用新版 EXE 覆盖旧文件再运行，载荷版本变化时会自动替换安装目录，个人配置与日志保留。
+
+目标机要求：**Windows 10 1809+ / Windows 11**，需 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已内置，Win10 若缺失装一次即可）。
+
+启动器支持以下参数，便于排查：
+
+| 参数 | 作用 |
+|---|---|
+| `--where` | 弹窗显示当前安装目录 |
+| `--extract-only` | 仅解压不启动（用于预置安装或 CI 验证） |
+
+若解压失败，日志在 `%LOCALAPPDATA%\DesktopHUD\launcher.log`。
+
+### 自行构建便携版
+
+```powershell
+# 首次需 Python 3.12；脚本会自动创建 .build\venv 并安装 PyInstaller
+powershell -ExecutionPolicy Bypass -File tools\build-portable.ps1
+```
+
+产物输出到 `dist\DesktopHUD-Portable.exe`。可选 `-SkipServerBuild` / `-SkipWidgetBuild` 复用已有构建结果。
 
 ---
 
@@ -121,6 +153,9 @@
 
 | 文件 | 作用 |
 |---|---|
+| `DesktopHUD-Portable.exe` | **便携版单文件**（Releases 提供；本地构建产物在 `dist\`） |
+| `tools\build-portable.ps1` | 便携版一键打包脚本（PyInstaller 冻结 + 载荷拼接） |
+| `tools\portable-launcher.cs` | 便携版自解压启动器源码 |
 | `widget-host.exe` / `widget-host.cs` | 桌面小组件原生宿主与源码 |
 | `widget-host.manifest` / `widget-host.json` | DPI 感知声明与小组件配置 |
 | `build-widget.bat` / `stop-widget.bat` | 一键编译 / 停止桌面小组件 |
@@ -131,6 +166,7 @@
 | `dashboard.html` / `widget.html` | 网页全屏仪表盘（含互通控制台）与透明小卡片 |
 | `config.json` | 服务端配置：端口、刷新频率、阈值、扫描路径（留空自动推导）、互通策略 |
 | `start.bat` / `stop.bat` | 启动 / 精准停止当前目录的采集服务 |
+| `LICENSE` / `THIRD-PARTY-NOTICES.md` | 本项目 MIT 许可 / 第三方组件许可声明 |
 
 ---
 
