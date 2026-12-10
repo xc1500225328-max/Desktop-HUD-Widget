@@ -7,13 +7,15 @@
 #   powershell -ExecutionPolicy Bypass -File tools\build-portable.ps1
 #   powershell ... -SkipServerBuild     # 复用已有 .build\dist\server
 #   powershell ... -SkipWidgetBuild     # 复用已有 widget-host.exe
+#   powershell ... -Python "C:\...\python.exe"   # 指定解释器（CI 无 py 启动器时用）
 # ============================================================================
 
 [CmdletBinding()]
 param(
     [switch]$SkipServerBuild,
     [switch]$SkipWidgetBuild,
-    [switch]$KeepStage
+    [switch]$KeepStage,
+    [string]$Python = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,11 +46,43 @@ if (-not (Test-Path $Csc)) { Fail "未找到 .NET Framework 4.x 编译器：$Csc
 Write-Host "csc : $Csc"
 
 if (-not (Test-Path $VenvPy)) {
-    Write-Host '构建用虚拟环境不存在，正在创建（Python 3.12）...'
-    & py -3.12 -m venv (Join-Path $BuildDir 'venv')
-    if ($LASTEXITCODE -ne 0) { Fail '创建虚拟环境失败，请确认已安装 Python 3.12。' }
+    # 解释器来源优先级：显式 -Python > py 启动器（本机） > PATH 里的 python
+    # CI（windows-latest）没有 py launcher，必须能走通 -Python 或 python
+    $basePy = $Python
+    if ([string]::IsNullOrEmpty($basePy)) {
+        $pyCmd = Get-Command py -ErrorAction SilentlyContinue
+        if ($pyCmd) {
+            Write-Host '构建用虚拟环境不存在，正在创建（py -3.12）...'
+            & py -3.12 -m venv (Join-Path $BuildDir 'venv')
+            if ($LASTEXITCODE -ne 0) { Fail '创建虚拟环境失败，请确认已安装 Python 3.12。' }
+        } else {
+            $basePy = (Get-Command python -ErrorAction SilentlyContinue).Source
+            if ([string]::IsNullOrEmpty($basePy)) { Fail '未找到 Python。请安装 Python 3.12，或用 -Python 指定解释器路径。' }
+        }
+    }
+    if (-not [string]::IsNullOrEmpty($basePy)) {
+        Write-Host "构建用虚拟环境不存在，正在创建（$basePy）..."
+        & $basePy -m venv (Join-Path $BuildDir 'venv')
+        if ($LASTEXITCODE -ne 0) { Fail "创建虚拟环境失败：$basePy" }
+    }
 }
 Write-Host "venv: $VenvPy"
+
+# venv 可能刚建好（CI 场景）或缺少依赖，这里统一补齐，幂等
+$needInstall = $false
+try {
+    & $VenvPy -c "import psutil, PyInstaller" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { $needInstall = $true }
+} catch { $needInstall = $true }
+if ($needInstall) {
+    Step '安装构建依赖（psutil / pyinstaller）'
+    # 国内环境走清华源明显更快；CI 上清华源同样可用，统一用镜像更稳
+    $mirror = 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    & $VenvPy -m pip install --quiet --disable-pip-version-check --no-cache-dir `
+        --timeout 60 --retries 3 -i $mirror psutil pyinstaller 2>&1 |
+        Select-Object -Last 3 | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) { Fail '安装构建依赖失败（psutil / pyinstaller）。' }
+}
 
 # ---------------------------------------------------------------- server.exe
 if ($SkipServerBuild) {
@@ -58,14 +92,23 @@ if ($SkipServerBuild) {
     }
 } else {
     Step '构建采集服务 server.exe（PyInstaller 冻结）'
-    & $VenvPy -m PyInstaller --noconfirm --clean --onedir --noconsole --name server `
-        --distpath (Join-Path $BuildDir 'dist') `
-        --workpath (Join-Path $BuildDir 'work') `
-        --specpath (Join-Path $BuildDir 'spec') `
-        --hidden-import psutil --hidden-import agent_bus --hidden-import mcp_manager `
-        --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
-        server.py 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) { Fail 'PyInstaller 构建失败。' }
+    # PyInstaller 的 INFO 日志走 stderr，在 ErrorActionPreference=Stop 下会被
+    # 当成终止错误，所以子进程调用期间临时放宽，靠 $LASTEXITCODE 判成败。
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $VenvPy -m PyInstaller --noconfirm --clean --onedir --noconsole --name server `
+            --distpath (Join-Path $BuildDir 'dist') `
+            --workpath (Join-Path $BuildDir 'work') `
+            --specpath (Join-Path $BuildDir 'spec') `
+            --hidden-import psutil --hidden-import agent_bus --hidden-import mcp_manager `
+            --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
+            server.py 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host $_ }
+        $pyiExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($pyiExit -ne 0) { Fail "PyInstaller 构建失败（退出码 $pyiExit）。" }
 }
 $ServerDir = Join-Path $BuildDir 'dist\server'
 if (-not (Test-Path (Join-Path $ServerDir 'server.exe'))) { Fail 'server.exe 未生成。' }
@@ -86,14 +129,21 @@ if ($SkipWidgetBuild) {
         Start-Sleep -Milliseconds 500
     }
     $outExe = Join-Path $Root 'widget-host.exe'
-    & $Csc /nologo /optimize+ /target:winexe /platform:x64 `
-        "/win32icon:$(Join-Path $Root 'icons\app.ico')" `
-        "/win32manifest:$(Join-Path $Root 'widget-host.manifest')" `
-        "/out:$outExe" `
-        /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-        /r:System.Web.Extensions.dll /r:System.Management.dll `
-        (Join-Path $Root 'widget-host.cs') 2>&1 | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outExe)) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Csc /nologo /optimize+ /target:winexe /platform:x64 `
+            "/win32icon:$(Join-Path $Root 'icons\app.ico')" `
+            "/win32manifest:$(Join-Path $Root 'widget-host.manifest')" `
+            "/out:$outExe" `
+            /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+            /r:System.Web.Extensions.dll /r:System.Management.dll `
+            (Join-Path $Root 'widget-host.cs') 2>&1 | ForEach-Object { Write-Host $_ }
+        $cscExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($cscExit -ne 0 -or -not (Test-Path $outExe)) {
         Fail 'widget-host.exe 编译失败（若正在运行请先退出托盘程序）。'
     }
 }
@@ -155,13 +205,20 @@ Write-Host ("载荷压缩后：{0:N1} MB（压缩率 {1:N0}%）" -f ($zipSize / 
 Step '编译便携版启动器'
 
 $StubExe = Join-Path $WorkDir 'stub.exe'
-& $Csc /nologo /optimize+ /target:winexe /platform:x64 `
-    "/win32icon:$(Join-Path $Root 'icons\app.ico')" `
-    "/out:$StubExe" `
-    /r:System.dll /r:System.Windows.Forms.dll `
-    /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-    (Join-Path $Root 'tools\portable-launcher.cs') 2>&1 | ForEach-Object { Write-Host $_ }
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $StubExe)) { Fail '启动器编译失败。' }
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & $Csc /nologo /optimize+ /target:winexe /platform:x64 `
+        "/win32icon:$(Join-Path $Root 'icons\app.ico')" `
+        "/out:$StubExe" `
+        /r:System.dll /r:System.Windows.Forms.dll `
+        /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+        (Join-Path $Root 'tools\portable-launcher.cs') 2>&1 | ForEach-Object { Write-Host $_ }
+    $stubExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($stubExit -ne 0 -or -not (Test-Path $StubExe)) { Fail '启动器编译失败。' }
 
 # ------------------------------------------------- 拼接：stub + zip + 尾标
 Step '生成单文件 DesktopHUD-Portable.exe'
