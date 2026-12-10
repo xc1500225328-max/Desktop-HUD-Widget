@@ -43,7 +43,27 @@
 powershell -ExecutionPolicy Bypass -File tools\build-portable.ps1
 ```
 
-产物输出到 `dist\DesktopHUD-Portable.exe`。可选 `-SkipServerBuild` / `-SkipWidgetBuild` 复用已有构建结果。
+产物输出到 `dist\DesktopHUD-Portable.exe`。可选参数：
+
+| 参数 | 作用 |
+|---|---|
+| `-Python <路径>` | 指定解释器（CI 等无 `py` 启动器的环境） |
+| `-SkipServerBuild` | 复用已有 `.build\dist\server` |
+| `-SkipWidgetBuild` | 复用已有 `widget-host.exe` |
+| `-KeepStage` | 保留中间暂存目录便于排查 |
+
+### 自动发布（GitHub Actions）
+
+[`.github/workflows/build-portable.yml`](.github/workflows/build-portable.yml) 会在**推送 `v*` 标签**时自动构建并发布 Release：
+
+```bash
+git tag -a v1.1.0 -m "桌面仪表 便携版 v1.1.0"
+git push origin v1.1.0     # 触发构建，约 1 分钟出包
+```
+
+也可在 Actions 页面手动触发（**Build Portable** → Run workflow），勾选 `release` 才会创建 Release，否则只产出构建产物供下载。
+
+流水线含三道校验，防止把坏包发出去：体积阈值、尾部载荷标记、解压冒烟测试（校验 `widget-host.exe` / `server.exe` / `WebView2Loader.dll` 等关键文件齐全）。
 
 ---
 
