@@ -2,6 +2,29 @@
 
 一块常驻桌面的本机仪表：电脑硬件实时状态 + 多个 Agent 的运行监控与跨 Agent 互通总线。
 
+![横屏中控墙](docs/images/hud-landscape.png)
+
+<p align="center">
+  <img src="docs/images/hud-portrait.png" width="46%" alt="竖屏中控墙">
+</p>
+
+<p align="center">
+  <sub>横屏中控墙（1920×1080）· 竖屏中控墙（1080×1920，24 寸竖屏）</sub>
+</p>
+
+### 界面上有什么
+
+| 区域 | 内容 |
+|---|---|
+| **左上 · 硬件** | CPU / 内存 / 显卡占用与温度、磁盘读写、上下行网速、风扇转速与主板温度，附 2 分钟历史波形 |
+| **中上 · 多 Agent 看板** | 每个 Agent 一张角色卡：运行状态、当前任务、可调度性；支持一键派单与待验收确认 |
+| **左下 · 资源占用** | GPU 显存与 CPU 内存的 Top 5 进程排行，一眼看出谁在吃资源 |
+| **中下 · MCP 互通星轨** | 哪些 Agent 已接入本机互通总线、谁在跟谁通信，实时连线可视化 |
+| **右侧 · 效率区** | 桌面便签（待办 + 多色卡片）、常用 Prompt 单击复制、本地剪贴板历史 |
+
+> 同一套前端支持 **横屏 / 竖屏** 两种布局，按窗口宽高比自动切换；截图即两种形态的实拍。
+
+
 - 数据只在本机流通，服务只监听 `127.0.0.1`，不上传任何服务器。
 - 对各 Agent 默认**只读**：只解析它们已经写好的轨迹文件，不改配置、不强制装 Hook，随时可停。
 - 内置轻量 **Agent 互通总线 + 零依赖 MCP 桥接（`mcp_bridge.py`）**：支持 Claude Code、Antigravity、Codex、DeepSeek Harness（DSH）及自定义脚本互相发现与通信，并为 Cursor / TRAE / WorkBuddy / ZCode / Qoder / Kimi Code / Pi / OpenCode 等客户端预留统一适配器接口。
