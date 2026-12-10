@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icons/app.ico">
+<title>Agent MCP 一键接入管理</title>
+<style>
+:root{
+  --bg:#0f131a; --panel:#151b24; --panel2:#1b222d; --line:rgba(255,255,255,.09);
+  --text:#e6ecf4; --dim:#8f9cab; --faint:#5f6b7a;
+  --ok:#52c7a8; --warn:#f2a644; --bad:#e65f55; --blue:#5cb8ff;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --sans:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{
+  margin:0;padding:0;width:100%;height:100%;overflow:hidden;
+  background:var(--bg);color:var(--text);font-family:var(--sans);
+}
+::-webkit-scrollbar{width:6px}
+::-webkit-scrollbar-thumb{background:#2d3746;border-radius:3px}
+::-webkit-scrollbar-track{background:transparent}
+
+.win{
+  display:flex;flex-direction:column;height:100vh;
+  border:1px solid rgba(255,255,255,.11);
+  background:radial-gradient(120% 80% at 50% 0%,#151c27 0%,var(--bg) 60%);
+}
+/* 原生无边框标题栏（可拖动） */
+.titlebar{
+  display:flex;align-items:center;gap:10px;
+  padding:11px 14px 10px;border-bottom:1px solid var(--line);
+  cursor:grab;user-select:none;-webkit-user-select:none;flex:none;
+}
+.titlebar:active{cursor:grabbing}
+.tb-icon{
+  width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(92,184,255,.14);border:1px solid rgba(92,184,255,.32);color:var(--blue);font-size:13px;flex:none;
+}
+.tb-title{font-size:14px;font-weight:650;letter-spacing:.02em}
+.tb-sub{font-size:11px;color:var(--dim);margin-left:2px}
+.tb-actions{margin-left:auto;display:flex;align-items:center;gap:6px}
+.tb-btn{
+  background:var(--panel2);border:1px solid var(--line);color:var(--dim);
+  border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;font-family:var(--sans);
+  transition:all .15s;
+}
+.tb-btn:hover{color:var(--text);border-color:rgba(255,255,255,.22)}
+.tb-close{
+  width:28px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;
+}
+.tb-close:hover{background:#3a1d20;border-color:#6e2f36;color:#ff8a93}
+
+.toolbar{
+  display:flex;align-items:center;gap:6px;padding:10px 14px 6px;flex:none;
+}
+.fbtn{
+  background:transparent;border:1px solid var(--line);color:var(--dim);
+  border-radius:99px;padding:3px 10px;font-size:11.5px;cursor:pointer;font-family:var(--sans);
+}
+.fbtn.active{background:rgba(92,184,255,.14);border-color:rgba(92,184,255,.38);color:#b9e2ff}
+.tb-count{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--faint)}
+
+.body{
+  flex:1;min-height:0;overflow:auto;padding:6px 14px 14px;
+  display:flex;flex-direction:column;gap:8px;
+}
+.toast{
+  display:none;padding:7px 11px;border-radius:9px;font-size:12px;
+  background:rgba(82,199,168,.12);border:1px solid rgba(82,199,168,.35);color:var(--ok);
+}
+.toast.err{background:rgba(230,95,85,.12);border-color:rgba(230,95,85,.35);color:var(--bad)}
+.toast.show{display:block}
+
+.row{
+  display:flex;align-items:center;gap:10px;padding:9px 11px;
+  border-radius:10px;background:var(--panel);border:1px solid var(--line);
+  transition:border-color .15s;
+}
+.row.installed{border-color:rgba(82,199,168,.32);background:rgba(82,199,168,.04)}
+.row.hook-row{background:rgba(92,184,255,.05);border-color:rgba(92,184,255,.22)}
+.info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.name{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600}
+.app-ico{
+  width:22px;height:22px;border-radius:6px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--c-brand,var(--dim));
+  background:color-mix(in srgb,var(--c-brand,var(--dim)) 12%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-brand,var(--dim)) 26%,transparent);
+  overflow:hidden;
+}
+.app-ico img{width:15px;height:15px;object-fit:contain;display:block}
+.app-ico img.inv-dark{filter:invert(1)}
+.app-ico svg{width:13px;height:13px;display:block}
+.badge{
+  font-size:10px;padding:1px 6px;border-radius:99px;font-weight:500;
+  border:1px solid var(--line);color:var(--faint);
+}
+.badge.ok{color:var(--ok);border-color:rgba(82,199,168,.38);background:rgba(82,199,168,.12)}
+.badge.det{color:var(--blue);border-color:rgba(92,184,255,.34);background:rgba(92,184,255,.10)}
+.path{font-family:var(--mono);font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note{font-size:11px;color:var(--dim);line-height:1.35}
+
+.act{flex:none}
+.btn-add{
+  background:rgba(82,199,168,.15);color:var(--ok);border:1px solid rgba(82,199,168,.4);
+  border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer;font-family:var(--sans);font-weight:500;
+}
+.btn-add:hover{background:rgba(82,199,168,.24)}
+.btn-del{
+  background:rgba(230,95,85,.14);color:var(--bad);border:1px solid rgba(230,95,85,.38);
+  border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer;font-family:var(--sans);font-weight:500;
+}
+.btn-del:hover{background:rgba(230,95,85,.24)}
+button:disabled{opacity:.5;cursor:wait}
+
+details.manual{
+  margin-top:4px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:8px 11px;
+}
+details.manual summary{cursor:pointer;font-size:12px;color:var(--dim);display:flex;align-items:center;justify-content:space-between;list-style:none}
+.code{
+  margin:8px 0 0;padding:8px 10px;border-radius:8px;background:#0a0d12;border:1px solid var(--line);
+  font-family:var(--mono);font-size:11px;color:var(--dim);overflow:auto;white-space:pre;
+}
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="titlebar" id="titleBar">
+    <span class="tb-icon">⚡</span>
+    <div>
+      <div class="tb-title">Agent MCP 一键接入管理</div>
+      <div class="tb-sub">自动备份 .bak · 原子写入 · 保留已有 MCP 配置</div>
+    </div>
+    <div class="tb-actions">
+      <button class="tb-btn" id="btnRefresh" type="button">刷新检测</button>
+      <button class="tb-btn tb-close" id="btnClose" type="button" title="关闭">✕</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <button class="fbtn active" data-filter="detected" type="button">本机已检测</button>
+    <button class="fbtn" data-filter="all" type="button">全部客户端 (13)</button>
+    <button class="fbtn" data-filter="installed" type="button">已接入</button>
+    <span class="tb-count" id="statTxt">检测中…</span>
+  </div>
+
+  <div class="body">
+    <div class="toast" id="toast"></div>
+
+    <div class="row hook-row">
+      <div class="info">
+        <div class="name">
+          <span>Claude Code 自动领信续跑（Stop Hook，可选）</span>
+          <span class="badge" id="hookBadge">未开启</span>
+        </div>
+        <div class="note">开启后，Claude Code 每轮回答结束会自动领取其他 Agent 发来的消息作为下一轮输入继续执行。</div>
+      </div>
+      <div class="act"><button class="btn-add" id="btnHook" type="button">开启 Hook</button></div>
+    </div>
+
+    <div id="clientList"></div>
+
+    <details class="manual">
+      <summary>
+        <span>通用 MCP JSON 配置（供其他客户端手动粘贴）</span>
+        <button class="tb-btn" id="btnCopy" type="button">复制 JSON</button>
+      </summary>
+      <pre class="code" id="jsonBox">加载中…</pre>
+    </details>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const IN_HOST = !!(window.chrome && window.chrome.webview);
+function postHost(o) { if (IN_HOST) try { window.chrome.webview.postMessage(o); } catch (_) {} }
+
+const API = (() => {
+  const q = new URLSearchParams(location.search).get("api");
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    if (!q || q.replace(/\/+$/, "") === location.origin) return "";
+    return q.replace(/\/+$/, "");
+  }
+  return (q || "http://127.0.0.1:8765").replace(/\/+$/, "");
+})();
+
+async function apiGet(p) {
+  const r = await fetch(API + p, { cache: "no-store" });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+async function apiPost(p, body) {
+  const r = await fetch(API + p, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  return { ok: r.ok, data: await r.json().catch(() => ({})) };
+}
+
+let DATA = null, FILTER = "detected", JSON_TXT = "";
+
+function showToast(msg, isErr) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (isErr ? " err" : "");
+}
+
+const BRAND_ICON = {
+  claude:      { color: "#e88c5a", icon: "claude.png" },
+  antigravity: { color: "#5cb8ff", icon: "antigravity.png" },
+  codex:       { color: "#50c896", icon: "codex.png", tone: "inv-dark" },
+  deepseek:    { color: "#8b92ff", icon: "deepseek.png" },
+  cursor:      { color: "#7cc4fa", icon: "cursor.png" },
+  trae:        { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  "trae-cn":   { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  workbuddy:   { color: "#f472b6", icon: "workbuddy.png" },
+  codebuddy:   { color: "#60a5fa", icon: "codebuddy.png" },
+  zcode:       { color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
+  qoder:       { color: "#38bdf8", icon: "qoder-dark.png" },
+  kimi:        { color: "#60a5fa", icon: "kimi.png" },
+  pi:          { color: "#fb923c", icon: "pi.png", tone: "inv-dark" },
+  opencode:    { color: "#34d399", icon: "opencode-dark.png" },
+};
+function appIconHtml(cid) {
+  const b = BRAND_ICON[cid] || { color: "#909cab", svg: '<circle cx="12" cy="12" r="5" fill="currentColor"/>' };
+  if (b.icon) {
+    const cls = b.tone ? ` class="${b.tone}"` : "";
+    return `<span class="app-ico" style="--c-brand:${b.color}"><img src="${esc(API + "/icons/" + b.icon)}" alt="${esc(cid)}"${cls}></span>`;
+  }
+  return `<span class="app-ico" style="--c-brand:${b.color}"><svg viewBox="0 0 24 24">${b.svg}</svg></span>`;
+}
+
+function renderList() {
+  if (!DATA) return;
+  const all = DATA.clients || [];
+  const installedCount = all.filter((c) => c.installed).length;
+  const detectedCount = all.filter((c) => c.available).length;
+  $("statTxt").textContent = `已检测 ${detectedCount} · 已接入 ${installedCount}`;
+
+  let rows = all;
+  if (FILTER === "detected") rows = all.filter((c) => c.available || c.tier === "primary");
+  else if (FILTER === "installed") rows = all.filter((c) => c.installed);
+
+  $("clientList").innerHTML = rows.map((c) => {
+    const badges = [
+      c.installed ? '<span class="badge ok">已接入</span>' : "",
+      c.available ? '<span class="badge det">本机已安装</span>' : '<span class="badge">未检测到</span>',
+    ].join("");
+    const btn = c.installed
+      ? `<button class="btn-del" data-act="uninstall" data-cid="${esc(c.id)}">移除 MCP</button>`
+      : `<button class="btn-add" data-act="install" data-cid="${esc(c.id)}">一键添加</button>`;
+    return `<div class="row ${c.installed ? "installed" : ""}">
+      <div class="info">
+        <div class="name">${appIconHtml(c.id)}<span>${esc(c.name)}</span>${badges}</div>
+        <div class="path" title="${esc(c.config_path)}">${esc(c.config_path)}</div>
+        <div class="note">${esc(c.notes)}</div>
+      </div>
+      <div class="act">${btn}</div>
+    </div>`;
+  }).join("") || '<div class="note" style="padding:12px 4px">当前筛选下没有客户端</div>';
+}
+
+async function loadStatus() {
+  try {
+    DATA = await apiGet("/api/mcp/status");
+    const hookOn = !!DATA.claude_hook_installed;
+    $("hookBadge").textContent = hookOn ? "已开启" : "未开启";
+    $("hookBadge").className = "badge" + (hookOn ? " ok" : "");
+    const hb = $("btnHook");
+    hb.textContent = hookOn ? "关闭 Hook" : "开启 Hook";
+    hb.className = hookOn ? "btn-del" : "btn-add";
+    hb.onclick = async () => {
+      hb.disabled = true;
+      const { ok, data } = await apiPost("/api/mcp/claude_hook", { enable: !hookOn });
+      hb.disabled = false;
+      showToast(ok ? (data.message || "已更新") : (data.error || "操作失败"), !ok);
+      loadStatus();
+    };
+    JSON_TXT = JSON.stringify(DATA.generic_json || {}, null, 2);
+    $("jsonBox").textContent = JSON_TXT;
+    renderList();
+  } catch (e) {
+    showToast("无法连接桌面仪表服务，请确认 server.py 正在运行。", true);
+  }
+}
+
+$("titleBar").addEventListener("mousedown", (ev) => {
+  if (ev.button === 0 && !ev.target.closest("button")) postHost({ type: "drag_start" });
+});
+$("btnClose").addEventListener("click", () => {
+  if (IN_HOST) postHost({ type: "close" });
+  else window.close();
+});
+$("btnRefresh").addEventListener("click", () => loadStatus());
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && IN_HOST) postHost({ type: "close" });
+});
+document.querySelectorAll(".fbtn").forEach((b) => {
+  b.addEventListener("click", () => {
+    FILTER = b.dataset.filter;
+    document.querySelectorAll(".fbtn").forEach((x) => x.classList.toggle("active", x === b));
+    renderList();
+  });
+});
+$("clientList").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-act]");
+  if (!b) return;
+  b.disabled = true;
+  const { ok, data } = await apiPost(b.dataset.act === "install" ? "/api/mcp/install" : "/api/mcp/uninstall", { client: b.dataset.cid });
+  b.disabled = false;
+  showToast(ok ? (data.message || "操作成功") : (data.error || "操作失败"), !ok);
+  loadStatus();
+});
+$("btnCopy").addEventListener("click", async (ev) => {
+  ev.preventDefault(); ev.stopPropagation();
+  try { await navigator.clipboard.writeText(JSON_TXT); showToast("已复制通用 MCP JSON", false); }
+  catch (_) { showToast("复制失败，请手动选中下方文本复制", true); }
+});
+
+loadStatus();
+</script>
+</body>
+</html>

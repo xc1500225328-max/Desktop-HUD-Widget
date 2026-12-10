@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icons/app.ico">
+<title>桌面仪表</title>
+<style>
+/* ===== 基础与配色 ===== */
+:root{
+  --bg:#0b0d10; --panel:#12161b; --panel2:#171c23; --line:#222a33;
+  --text:#d9dfe6; --dim:#7b8692; --faint:#4d5762;
+  --ok:#5fb3a3; --warn:#f0a23c; --bad:#e0564a; --blue:#5b8fb0;
+  --needle:#e9eef3; --track:#1e252c;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+}
+*{box-sizing:border-box}
+html{font-size:clamp(11px,1.2vmin,24px)}
+body{
+  margin:0;height:100vh;overflow:hidden;color:var(--text);font-family:var(--sans);
+  background:radial-gradient(120% 90% at 50% 0%,#11161c 0%,var(--bg) 62%);
+}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-thumb{background:#2a323c;border-radius:3px}
+::-webkit-scrollbar-track{background:transparent}
+
+#app{display:flex;flex-direction:column;height:100vh;padding:.9rem 1.1rem;gap:.8rem}
+
+/* ===== 顶栏 ===== */
+.top{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;
+  border-bottom:1px solid var(--line);padding-bottom:.55rem}
+.host-name{font-size:1.5rem;font-weight:600;letter-spacing:.04em}
+.host-sub{color:var(--dim);font-size:.82rem;margin-left:.8rem}
+.top-right{display:flex;align-items:center;gap:.8rem}
+.pill{font-size:.75rem;padding:.22rem .6rem;border:1px solid var(--line);border-radius:99px;color:var(--dim)}
+.pill.live{color:var(--ok);border-color:#284840}
+.pill.demo,.pill.warn{color:var(--warn);border-color:#4a3a22}
+.pill.bad{color:var(--bad);border-color:#4e2826}
+.mcp-btn{font-size:.75rem;padding:.24rem .7rem;border:1px solid #2b4c5e;border-radius:99px;
+  background:#142530;color:#82cfff;cursor:pointer;font-family:var(--sans);transition:all .15s}
+.mcp-btn:hover{background:#1b3342;border-color:#4985a5;color:#d6f0ff}
+.clock{font-family:var(--mono);font-size:1.25rem;color:var(--text)}
+
+/* ===== MCP 管理弹窗 ===== */
+.modal-bg{position:fixed;inset:0;background:rgba(4,7,11,.72);backdrop-filter:blur(6px);
+  display:none;align-items:center;justify-content:center;z-index:99;padding:1.2rem}
+.modal-bg.open{display:flex}
+.modal{width:min(780px,96vw);max-height:88vh;background:var(--panel);border:1px solid #2d3845;
+  border-radius:14px;display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.m-head{display:flex;align-items:center;gap:.6rem;padding:.85rem 1.1rem;border-bottom:1px solid var(--line)}
+.m-title{font-size:1.05rem;font-weight:600}
+.m-sub{font-size:.76rem;color:var(--dim)}
+.m-close{margin-left:auto;background:transparent;border:1px solid var(--line);color:var(--dim);
+  border-radius:7px;padding:.2rem .55rem;cursor:pointer;font-size:.82rem}
+.m-close:hover{color:var(--text);border-color:#4a5868}
+.m-body{flex:1;overflow:auto;padding:.9rem 1.1rem;display:flex;flex-direction:column;gap:.7rem}
+.m-toast{font-size:.78rem;padding:.45rem .7rem;border-radius:8px;background:#162723;
+  border:1px solid #284b42;color:var(--ok);display:none}
+.m-toast.err{background:#2a1717;border-color:#542929;color:var(--bad)}
+.m-toast.show{display:block}
+.m-list{display:flex;flex-direction:column;gap:.45rem}
+.m-row{display:flex;align-items:center;gap:.7rem;padding:.58rem .75rem;border-radius:10px;
+  background:var(--panel2);border:1px solid var(--line)}
+.m-row.installed{border-color:#264a41}
+.m-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:.16rem}
+.m-name{display:flex;align-items:center;gap:.45rem;font-size:.86rem;font-weight:600}
+.m-badge{font-size:.66rem;padding:.05rem .38rem;border-radius:99px;border:1px solid var(--line);color:var(--faint);font-weight:400}
+.m-badge.ok{color:var(--ok);border-color:#2b5449;background:rgba(95,179,163,.10)}
+.m-badge.det{color:#82cfff;border-color:#2a485a;background:rgba(92,184,255,.08)}
+.m-path{font-family:var(--mono);font-size:.7rem;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-note{font-size:.72rem;color:var(--dim)}
+.m-act{flex:none;display:flex;gap:.4rem}
+.btn-add{background:#18332c;color:var(--ok);border:1px solid #2b5a4e;border-radius:7px;
+  padding:.3rem .72rem;font-size:.76rem;cursor:pointer;font-family:var(--sans)}
+.btn-add:hover{background:#1f433a}
+.btn-del{background:#2a1818;color:var(--bad);border:1px solid #572b2b;border-radius:7px;
+  padding:.3rem .72rem;font-size:.76rem;cursor:pointer;font-family:var(--sans)}
+.btn-del:hover{background:#3a2020}
+.btn-sec{background:var(--panel2);color:var(--dim);border:1px solid var(--line);border-radius:7px;
+  padding:.26rem .62rem;font-size:.74rem;cursor:pointer;font-family:var(--sans)}
+.btn-sec:hover{color:var(--text);border-color:#445262}
+.m-json{background:#0c1015;border:1px solid var(--line);border-radius:8px;padding:.6rem .75rem;
+  font-family:var(--mono);font-size:.72rem;color:var(--dim);overflow:auto;margin:0;white-space:pre}
+
+/* ===== 主体网格 ===== */
+.grid{flex:1;min-height:0;display:grid;gap:.8rem;
+  grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
+.hw{display:grid;gap:.8rem;min-height:0;overflow:auto;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  grid-template-rows:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(0,1fr)}
+.span2{grid-column:span 2}
+.span4{grid-column:span 4}
+.hw.no-sensors [data-card="net"]{grid-column:span 4}
+
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  padding:.7rem .8rem;display:flex;flex-direction:column;gap:.5rem;min-width:0;min-height:0;overflow:hidden}
+.p-head{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}
+.p-title{font-size:.82rem;color:var(--dim);letter-spacing:.12em}
+.p-note{font-family:var(--mono);font-size:.76rem;color:var(--faint)}
+
+/* ===== 表盘 ===== */
+#gCpu,#gMem,#gGpu{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+.gauge{height:100%;width:auto;max-width:100%;display:block}
+.gauge .arc-track{fill:none;stroke:var(--track);stroke-width:9;stroke-linecap:round}
+.gauge .arc-val{fill:none;stroke:var(--ok);stroke-width:9;stroke-linecap:round;
+  transition:stroke-dasharray .5s ease,stroke .4s ease}
+.gauge .tick{stroke:#39434e;stroke-width:1}
+.gauge .tick.major{stroke:#5c6875;stroke-width:1.6}
+.gauge .needle{stroke:var(--needle);stroke-width:2.4;stroke-linecap:round;
+  transform-box:view-box;transform-origin:100px 100px;
+  transition:transform .7s cubic-bezier(.2,1.35,.4,1)}
+.gauge .hub{fill:#202830;stroke:#3a444f;stroke-width:1.5}
+.gauge .val{font-family:var(--mono);font-size:26px;fill:var(--text);text-anchor:middle}
+.gauge .unit{font-family:var(--mono);font-size:10px;fill:var(--dim);text-anchor:middle}
+.gauge.warn .arc-val{stroke:var(--warn)}
+.gauge.bad .arc-val{stroke:var(--bad)}
+.gauge.warn .val{fill:var(--warn)}
+.gauge.bad .val{fill:var(--bad)}
+
+.rows{display:flex;flex-direction:column;gap:.32rem}
+.row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;font-size:.85rem}
+.row .k{color:var(--dim)}
+.row .v{font-family:var(--mono);color:var(--text)}
+.row .v.warn{color:var(--warn)}
+.row .v.bad{color:var(--bad)}
+.bar{height:.38rem;background:var(--track);border-radius:99px;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--ok);border-radius:99px;transition:width .5s ease}
+.bar.warn>i{background:var(--warn)}
+.bar.bad>i{background:var(--bad)}
+
+/* 每核条 */
+.cores{display:flex;align-items:flex-end;gap:.22rem;flex:1;min-height:3rem}
+.cores>div{flex:1;height:100%;background:var(--track);border-radius:2px;position:relative;overflow:hidden}
+.cores>div>i{position:absolute;left:0;right:0;bottom:0;background:var(--ok);transition:height .4s ease}
+.cores>div.hot>i{background:var(--warn)}
+
+/* 曲线 */
+.spark{width:100%;height:3.4rem;display:block}
+.spark polyline{fill:none;stroke:var(--ok);stroke-width:1.6;stroke-linejoin:round}
+.spark .grid{stroke:#1b2229;stroke-width:1}
+.net-legend{display:flex;gap:.8rem;font-size:.72rem;color:var(--dim);font-family:var(--mono)}
+.net-legend i{display:inline-block;width:.55rem;height:.2rem;vertical-align:middle;margin-right:.28rem;border-radius:2px}
+
+/* 进程表 */
+table{width:100%;border-collapse:collapse;font-size:.85rem}
+td{padding:.18rem 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td.num{font-family:var(--mono);text-align:right;width:4.2rem;color:var(--text)}
+td.mem{font-family:var(--mono);text-align:right;width:5rem;color:var(--dim)}
+tr+tr td{border-top:1px solid #1a2027}
+
+/* ===== Agent 区 ===== */
+.ag{display:flex;flex-direction:column;gap:.65rem;min-height:0}
+.sum{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.5rem}
+.sum>div{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:.45rem .5rem;text-align:center}
+.sum .n{font-family:var(--mono);font-size:1.5rem;line-height:1.1}
+.sum .l{font-size:.72rem;color:var(--dim);margin-top:.15rem}
+.sum .s-working .n{color:var(--ok)}
+.sum .s-waiting .n,.sum .s-stuck .n{color:var(--warn)}
+.sum .s-error .n,.sum .s-lost .n{color:var(--bad)}
+
+.ag-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:.5rem}
+.card{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--faint);
+  border-radius:8px;padding:.55rem .7rem;display:flex;flex-direction:column;gap:.26rem}
+.card.st-working{border-left-color:var(--ok)}
+.card.st-waiting,.card.st-stuck{border-left-color:var(--warn)}
+.card.st-error,.card.st-lost{border-left-color:var(--bad)}
+.card.st-idle{border-left-color:var(--blue)}
+.card.st-ended{opacity:.62}
+.c-head{display:flex;align-items:center;gap:.45rem;font-size:.78rem;color:var(--dim)}
+.app-ico{
+  width:1.3rem;height:1.3rem;border-radius:5px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--c-brand,var(--dim));
+  background:color-mix(in srgb,var(--c-brand,var(--dim)) 12%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-brand,var(--dim)) 26%,transparent);
+  overflow:hidden;
+}
+.app-ico img{width:.95rem;height:.95rem;object-fit:contain;display:block}
+.app-ico img.inv-dark{filter:invert(1)}
+.app-ico svg{width:.8rem;height:.8rem;display:block}
+.st-working .app-ico{box-shadow:0 0 .45rem color-mix(in srgb,var(--c-brand,var(--ok)) 38%,transparent)}
+.dot{width:.5rem;height:.5rem;border-radius:50%;background:var(--faint);flex:none}
+.st-working .dot{background:var(--ok);box-shadow:0 0 .5rem var(--ok)}
+.st-waiting .dot,.st-stuck .dot{background:var(--warn)}
+.st-error .dot,.st-lost .dot{background:var(--bad)}
+.st-idle .dot{background:var(--blue)}
+.c-status{margin-left:auto;font-family:var(--mono)}
+.st-working .c-status{color:var(--ok)}
+.st-waiting .c-status,.st-stuck .c-status{color:var(--warn)}
+.st-error .c-status,.st-lost .c-status{color:var(--bad)}
+.c-title{font-size:.9rem;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical;overflow:hidden}
+.c-meta{display:flex;flex-wrap:wrap;gap:.5rem;font-size:.74rem;color:var(--faint);
+  font-family:var(--mono)}
+.c-act{font-size:.78rem;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{border:1px solid var(--line);border-radius:4px;padding:0 .3rem;font-size:.68rem}
+.tag.unread{border-color:#5a4320;color:var(--warn)}
+
+/* 互通消息与事件面板 */
+.bus-box{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:.5rem .7rem;display:flex;flex-direction:column;gap:.4rem;min-height:10.5rem;max-height:14rem}
+.bus-head{display:flex;align-items:center;gap:.45rem;font-size:.76rem}
+.tab{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:6px;
+  padding:.15rem .5rem;font-size:.72rem;cursor:pointer;font-family:var(--sans)}
+.tab.active{color:var(--text);border-color:#3a4a5a;background:var(--panel2)}
+.bus-stat{margin-left:auto;font-family:var(--mono);font-size:.7rem;color:var(--faint)}
+.bus-feed{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:.24rem}
+.ev{font-size:.75rem;color:var(--dim);display:flex;gap:.45rem;font-family:var(--mono);align-items:baseline}
+.ev .t{color:var(--faint);flex:none}
+.ev .to{color:var(--text);flex:none}
+.ev .msg-prev{color:var(--dim);font-family:var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.ev .st-badge{font-size:.66rem;padding:0 .26rem;border-radius:4px;border:1px solid var(--line);flex:none}
+.ev .st-queued{color:var(--warn);border-color:#4a3a22}
+.ev .st-delivered,.ev .st-replied{color:var(--ok);border-color:#284840}
+.ev .st-expired,.ev .st-refused{color:var(--bad);border-color:#4e2826}
+
+.composer{display:flex;gap:.35rem;align-items:center;padding-top:.25rem;border-top:1px solid #1a2027}
+.composer select,.composer input{background:var(--panel2);color:var(--text);border:1px solid var(--line);
+  border-radius:6px;padding:.24rem .42rem;font-size:.74rem;font-family:var(--sans);outline:none}
+.composer select{max-width:9.5rem}
+.composer input{flex:1;min-width:0}
+.composer button{background:#1f3834;color:var(--ok);border:1px solid #2c524a;border-radius:6px;
+  padding:.24rem .6rem;font-size:.74rem;cursor:pointer;font-family:var(--sans);flex:none}
+.composer button:hover{background:#274741}
+.empty{color:var(--faint);font-size:.8rem;padding:.4rem 0}
+
+/* ===== 竖屏 / 窄屏 ===== */
+@media (max-aspect-ratio:1/1){
+  body{overflow:auto;height:auto}
+  #app{height:auto;min-height:100vh}
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .hw{grid-template-columns:repeat(2,minmax(0,1fr));
+      grid-template-rows:none;grid-auto-rows:auto;overflow:visible}
+  .cores{height:4.5rem;flex:none}
+  .ag-list{max-height:34rem}
+}
+html.portrait body{overflow:auto;height:auto}
+html.portrait #app{height:auto;min-height:100vh}
+html.portrait .grid{grid-template-columns:minmax(0,1fr)}
+html.portrait .hw{grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:none;grid-auto-rows:auto;overflow:visible}
+html.portrait .hw.no-sensors [data-card="net"]{grid-column:span 2}
+html.portrait .cores{height:5rem;flex:none}
+html.portrait #gCpu,html.portrait #gMem,html.portrait #gGpu{flex:none}
+html.portrait .gauge{width:100%;height:auto;max-height:16rem}
+html.portrait .ag-list{max-height:none}
+@media (max-width:900px){
+  .hw{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .span2{grid-column:span 2}
+}
+
+/* ===== 横屏多尺寸适配（1280×720 / 1366×768 / 1920×1080 / 2560×1440 / 21:9 / 4K） ===== */
+@media (min-aspect-ratio:1/1) and (max-height:820px){
+  html{font-size:clamp(10.5px,1.15vmin,15px)}
+  #app{padding:.55rem .75rem;gap:.55rem}
+  .top{padding-bottom:.38rem}
+  .host-name{font-size:1.25rem}
+  .grid{gap:.55rem}
+  .hw{gap:.55rem}
+  .panel{padding:.5rem .62rem;gap:.35rem}
+  .spark{height:2.4rem}
+  .cores{min-height:2.2rem}
+  .bus-box{min-height:8rem;max-height:10.5rem}
+}
+@media (min-aspect-ratio:1/1) and (max-width:1480px){
+  .grid{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}
+  .sum .n{font-size:1.28rem}
+}
+@media (min-aspect-ratio:1/1) and (min-width:2200px){
+  html{font-size:clamp(13px,1.05vmin,22px)}
+  #app{padding:1rem 1.35rem;gap:.9rem}
+  .grid{grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);gap:.95rem}
+}
+@media (min-aspect-ratio:2/1) and (min-width:2200px){
+  #app{padding:.95rem 2rem;max-width:3400px;margin:0 auto}
+  .grid{grid-template-columns:minmax(0,1.48fr) minmax(0,1.02fr);gap:1.1rem}
+  .bus-box{max-height:16rem}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div>
+      <span class="host-name" id="hostName">—</span>
+      <span class="host-sub" id="hostSub">正在连接采集服务…</span>
+    </div>
+    <div class="top-right">
+      <button class="mcp-btn" id="btnOpenMcp" type="button">⚡ Agent MCP 一键接入</button>
+      <span class="pill" id="srcState">连接中</span>
+      <span class="clock" id="clock">--:--:--</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- ============ 硬件区 ============ -->
+    <section class="hw" id="hw">
+      <div class="panel" data-card="cpu">
+        <div class="p-head"><span class="p-title">CPU</span><span class="p-note" id="cpuFreq">—</span></div>
+        <div id="gCpu"></div>
+        <div class="rows">
+          <div class="row"><span class="k">温度</span><span class="v" id="cpuTemp">—</span></div>
+          <div class="row"><span class="k">功耗</span><span class="v" id="cpuPower">—</span></div>
+          <div class="row"><span class="k">风扇</span><span class="v" id="cpuFan">—</span></div>
+          <div class="row"><span class="k">核心</span><span class="v" id="cpuCcd">—</span></div>
+        </div>
+      </div>
+
+      <div class="panel" data-card="mem">
+        <div class="p-head"><span class="p-title">内存</span><span class="p-note" id="memNote">—</span></div>
+        <div id="gMem"></div>
+        <div class="rows"><div class="row"><span class="k">交换区</span><span class="v" id="swapTxt">—</span></div></div>
+      </div>
+
+      <div class="panel" data-card="gpu">
+        <div class="p-head"><span class="p-title">显卡</span><span class="p-note" id="gpuName">—</span></div>
+        <div id="gGpu"></div>
+        <div class="rows">
+          <div class="row"><span class="k">温度</span><span class="v" id="gpuTemp">—</span></div>
+          <div class="row"><span class="k">显存</span><span class="v" id="gpuVram">—</span></div>
+          <div class="bar" id="gpuVramBar"><i style="width:0%"></i></div>
+          <div class="row"><span class="k">功耗</span><span class="v" id="gpuPower">—</span></div>
+          <div class="row"><span class="k">风扇</span><span class="v" id="gpuFan">—</span></div>
+        </div>
+      </div>
+
+      <div class="panel" data-card="disk">
+        <div class="p-head"><span class="p-title">磁盘</span><span class="p-note" id="diskIo">—</span></div>
+        <div class="rows" id="diskRows"></div>
+      </div>
+
+      <div class="panel span2" data-card="cpu">
+        <div class="p-head"><span class="p-title">每核占用</span><span class="p-note" id="coreCount">—</span></div>
+        <div class="cores" id="cores"></div>
+        <div class="p-head"><span class="p-title">CPU 曲线</span><span class="p-note">最近 60 秒</span></div>
+        <svg class="spark" id="spCpu" viewBox="0 0 300 60" preserveAspectRatio="none"></svg>
+      </div>
+
+      <div class="panel span2" data-card="procs">
+        <div class="p-head"><span class="p-title">进程占用</span><span class="p-note">占整机百分比</span></div>
+        <table id="procs"></table>
+      </div>
+
+      <div class="panel span2" data-card="net">
+        <div class="p-head"><span class="p-title">网络</span><span class="p-note" id="netTotal">—</span></div>
+        <div class="rows">
+          <div class="row"><span class="k">上行</span><span class="v" id="netUp">—</span></div>
+          <div class="row"><span class="k">下行</span><span class="v" id="netDown">—</span></div>
+        </div>
+        <div class="net-legend">
+          <span><i style="background:var(--blue)"></i>下行</span>
+          <span><i style="background:var(--ok)"></i>上行</span>
+          <span style="margin-left:auto" id="netScale">量程 —</span>
+        </div>
+        <svg class="spark" id="spNet" viewBox="0 0 300 60" preserveAspectRatio="none"></svg>
+      </div>
+
+      <div class="panel span2" data-card="sensors" id="sensorPanel">
+        <div class="p-head"><span class="p-title">风扇转速与主板/硬盘温度</span><span class="p-note" id="sensorSrc">—</span></div>
+        <div class="rows" id="sensorRows" style="overflow-y:auto;min-height:0"></div>
+      </div>
+    </section>
+
+    <!-- ============ Agent 与互通区 ============ -->
+    <section class="ag">
+      <div class="sum">
+        <div class="s-working"><div class="n" id="nWorking">0</div><div class="l">运行中</div></div>
+        <div class="s-waiting"><div class="n" id="nWaiting">0</div><div class="l">等待确认</div></div>
+        <div class="s-stuck"><div class="n" id="nStuck">0</div><div class="l">疑似卡住</div></div>
+        <div class="s-error"><div class="n" id="nError">0</div><div class="l">异常</div></div>
+        <div><div class="n" id="nTotal">0</div><div class="l">总数</div></div>
+      </div>
+      <div class="ag-list" id="agList"></div>
+
+      <div class="bus-box">
+        <div class="bus-head">
+          <button class="tab active" id="tabMsgs" type="button">互通消息</button>
+          <button class="tab" id="tabEvents" type="button">状态变更</button>
+          <span class="bus-stat" id="busStat">互通就绪</span>
+        </div>
+        <div class="bus-feed" id="busFeed"></div>
+        <form class="composer" id="msgForm">
+          <select id="msgTarget" title="选择接收消息的 Agent 会话">
+            <option value="">选择目标会话…</option>
+          </select>
+          <input id="msgInput" type="text" placeholder="给选中的 Agent 发一条消息（自动进入其收件箱）…" autocomplete="off">
+          <button type="submit">发送</button>
+        </form>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ============ Agent MCP 一键管理弹窗 ============ -->
+<div class="modal-bg" id="mcpModal">
+  <div class="modal" role="dialog" aria-label="Agent MCP 管理">
+    <div class="m-head">
+      <div>
+        <div class="m-title">⚡ Agent MCP 一键接入管理</div>
+        <div class="m-sub">像 Agent HUD 一样安全写入/移除 MCP 配置（自动备份 .bak，绝不破坏已有配置）</div>
+      </div>
+      <button class="btn-sec" id="btnMcpRefresh" type="button">刷新检测</button>
+      <button class="m-close" id="btnMcpClose" type="button">关闭</button>
+    </div>
+    <div class="m-body">
+      <div class="m-toast" id="mcpToast"></div>
+
+      <div class="m-row" id="claudeHookRow">
+        <div class="m-info">
+          <div class="m-name">
+            <span>Claude Code 自动领信续跑（Stop Hook，可选）</span>
+            <span class="m-badge" id="claudeHookBadge">未开启</span>
+          </div>
+          <div class="m-note">开启后，Claude Code 每轮回答结束会自动检查收件箱，有其他 Agent 发来的消息就直接作为下一轮输入继续跑。</div>
+        </div>
+        <div class="m-act">
+          <button class="btn-add" id="btnClaudeHook" type="button">开启 Hook</button>
+        </div>
+      </div>
+
+      <div class="m-list" id="mcpClientList"><div class="empty">正在检测本机客户端…</div></div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:.3rem">
+        <span class="m-sub">其他未列出的 MCP 客户端，可复制下方通用配置：</span>
+        <button class="btn-sec" id="btnCopyMcpJson" type="button">复制通用 JSON</button>
+      </div>
+      <pre class="m-json" id="mcpGenericJson">加载中…</pre>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function fmtBytes(b) {
+  if (b == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = Math.max(0, b);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v.toFixed(0) : v.toFixed(v >= 100 ? 0 : 1)) + " " + u[i];
+}
+const fmtRate = (b) => (b == null ? "—" : fmtBytes(b) + "/s");
+function fmtUptime(s) {
+  if (!s) return "—";
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return (d ? d + " 天 " : "") + (h ? h + " 小时 " : "") + m + " 分钟";
+}
+function fmtAge(s) {
+  if (s == null) return "—";
+  if (s < 60) return "刚刚";
+  if (s < 3600) return Math.floor(s / 60) + " 分钟前";
+  if (s < 86400) return Math.floor(s / 3600) + " 小时前";
+  return Math.floor(s / 86400) + " 天前";
+}
+function fmtClock(ts) {
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+/* ---------- API 地址（支持直接双击 file:// 打开） ---------- */
+const API = (() => {
+  const q = new URLSearchParams(location.search).get("api");
+  if (q) return q.replace(/\/+$/, "");
+  if (location.protocol === "http:" || location.protocol === "https:") return "";
+  return "http://127.0.0.1:8765";
+})();
+const apiUrl = (p) => API + p;
+async function getJSON(url) {
+  const r = await fetch(apiUrl(url), { cache: "no-store" });
+  if (!r.ok) throw new Error(url + " " + r.status);
+  return r.json();
+}
+async function postJSON(url, body) {
+  const r = await fetch(apiUrl(url), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { ok: r.ok, data: await r.json().catch(() => ({})) };
+}
+
+/* ---------- 表盘 ---------- */
+const GA = { cx: 100, cy: 100, r: 72, a0: -125, a1: 125 };
+function gaugePoint(a, rad) {
+  const t = (a * Math.PI) / 180;
+  return [GA.cx + rad * Math.sin(t), GA.cy - rad * Math.cos(t)];
+}
+function gaugeArc(from, to) {
+  const [x0, y0] = gaugePoint(from, GA.r), [x1, y1] = gaugePoint(to, GA.r);
+  const large = Math.abs(to - from) > 180 ? 1 : 0;
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${GA.r} ${GA.r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+function buildGauge(host, unit) {
+  let ticks = "";
+  for (let i = 0; i <= 50; i++) {
+    const a = GA.a0 + ((GA.a1 - GA.a0) * i) / 50;
+    const major = i % 5 === 0;
+    const [x0, y0] = gaugePoint(a, GA.r + 6), [x1, y1] = gaugePoint(a, GA.r + (major ? 13 : 9));
+    ticks += `<line class="tick${major ? " major" : ""}" x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}"/>`;
+  }
+  host.innerHTML = `
+  <svg class="gauge" viewBox="0 0 200 158">
+    <path class="arc-track" d="${gaugeArc(GA.a0, GA.a1)}"/>
+    <path class="arc-val" pathLength="100" stroke-dasharray="0 100" d="${gaugeArc(GA.a0, GA.a1)}"/>
+    ${ticks}
+    <line class="needle" x1="100" y1="112" x2="100" y2="40"/>
+    <circle class="hub" cx="100" cy="100" r="7"/>
+    <text class="val" x="100" y="134">0</text>
+    <text class="unit" x="100" y="148">${esc(unit)}</text>
+  </svg>`;
+  const svg = host.querySelector("svg");
+  return {
+    svg,
+    needle: svg.querySelector(".needle"),
+    arc: svg.querySelector(".arc-val"),
+    val: svg.querySelector(".val"),
+  };
+}
+function setGauge(g, value, lv) {
+  const v = Math.max(0, Math.min(100, value || 0));
+  g.needle.style.transform = `rotate(${GA.a0 + ((GA.a1 - GA.a0) * v) / 100}deg)`;
+  g.arc.setAttribute("stroke-dasharray", `${v.toFixed(1)} 100`);
+  g.val.textContent = v.toFixed(0);
+  g.svg.classList.toggle("warn", lv === "warn");
+  g.svg.classList.toggle("bad", lv === "bad");
+}
+
+/* ---------- 曲线 ---------- */
+const HIST = { cpu: [], up: [], down: [] };
+const HIST_MAX = 60;
+function pushHist(key, v) {
+  HIST[key].push(v || 0);
+  if (HIST[key].length > HIST_MAX) HIST[key].shift();
+}
+function seriesPoints(series, maxVal, w, h) {
+  const n = series.length;
+  if (!n) return "";
+  const cap = Math.max(1, maxVal);
+  if (n === 1) {
+    const y = (h - (Math.min(cap, series[0]) / cap) * (h - 4) - 2).toFixed(1);
+    return `0,${y} ${w},${y}`;
+  }
+  const step = w / (n - 1);
+  return series.map((v, i) =>
+    `${(i * step).toFixed(1)},${(h - (Math.min(cap, v) / cap) * (h - 4) - 2).toFixed(1)}`
+  ).join(" ");
+}
+function drawSpark(svg, lines, maxVal) {
+  const w = 300, h = 60;
+  let grid = "";
+  for (let i = 1; i < 4; i++) grid += `<line class="grid" x1="0" y1="${(h / 4) * i}" x2="${w}" y2="${(h / 4) * i}"/>`;
+  const polys = lines.map((ln) =>
+    `<polyline points="${seriesPoints(ln.data, maxVal, w, h)}" style="stroke:${ln.color}"/>`
+  ).join("");
+  svg.innerHTML = grid + polys;
+}
+
+/* ---------- 状态 ---------- */
+let CFG = {
+  thresholds: { cpu_warn: 80, cpu_crit: 92, mem_warn: 80, mem_crit: 92, gpu_temp_warn: 75, gpu_temp_crit: 88, disk_warn: 85, disk_crit: 95 },
+  cards: [],
+};
+let DISABLED_CARDS = new Set();
+let MODE = "connecting";
+let gauges = null;
+let ACTIVE_TAB = "msgs"; // msgs | events
+let LAST_AGENTS = null;
+let LAST_MSGS = null;
+let UNREAD_BY_ID = {};
+
+function level(v, warn, crit) {
+  if (v == null) return "";
+  if (v >= crit) return "bad";
+  if (v >= warn) return "warn";
+  return "";
+}
+function setSrc(text, cls) {
+  const el = $("srcState");
+  el.textContent = text;
+  el.className = "pill" + (cls ? " " + cls : "");
+}
+
+/* ---------- 硬件渲染（DOM 复用以保留平滑 CSS 过渡） ---------- */
+let lastDiskKey = "";
+function renderHw(h) {
+  const th = CFG.thresholds || {};
+  if (!h || !h.cpu) return;
+
+  $("hostName").textContent = (h.system && h.system.host) || "本机";
+  $("hostSub").textContent =
+    ((h.system && h.system.cpu_name) || "") + " · " +
+    ((h.system && h.system.platform) || "") + " · 已运行 " + fmtUptime(h.system && h.system.uptime);
+
+  // CPU（含温度、功耗、风扇、CCD/SoC 直接显示在 CPU 卡片内）
+  const s = h.sensors || {};
+  const allTemps = s.temps || [];
+  const allFans = s.fans || [];
+  const cpuTempObj = allTemps.find((t) => /tctl|package/i.test(t.name || "")) || allTemps.find((t) => (t.group || "").toLowerCase() === "cpu") || null;
+  const cpuPowerObj = (s.power || []).find((p) => /package/i.test(p.name || "")) || (s.power || [])[0] || null;
+  const cpuFanObj = allFans.find((f) => /cpu/i.test(f.name || "")) || null;
+  const cpuClkAvg = (s.clocks || []).find((c) => /^cores \(average\)$/i.test(c.name || ""));
+
+  setGauge(gauges.cpu, h.cpu.percent, level(h.cpu.percent, th.cpu_warn, th.cpu_crit));
+  // percent = 任务管理器口径（% Processor Utility）；percent_time = psutil 纯时间占比
+  {
+    const cpuTip = [`占用 ${h.cpu.percent.toFixed(1)}%（任务管理器口径）`];
+    if (h.cpu.percent_time != null) cpuTip.push(`psutil ${h.cpu.percent_time.toFixed(1)}%`);
+    const cpuPanel = document.querySelector('[data-card="cpu"]');
+    if (cpuPanel) cpuPanel.title = cpuTip.join(" · ");
+  }
+  const freqGhz = cpuClkAvg ? (cpuClkAvg.value / 1000).toFixed(2) : (h.cpu.freq ? (h.cpu.freq.current / 1000).toFixed(2) : null);
+  $("cpuFreq").textContent = freqGhz ? freqGhz + " GHz" : "";
+  const cpuTempEl = $("cpuTemp");
+  if (cpuTempObj) {
+    cpuTempEl.textContent = cpuTempObj.value.toFixed(1) + " °C";
+    cpuTempEl.className = "v " + level(cpuTempObj.value, 78, 90);
+  } else {
+    cpuTempEl.textContent = "—";
+    cpuTempEl.className = "v";
+  }
+  $("cpuPower").textContent = cpuPowerObj ? cpuPowerObj.value.toFixed(1) + " W" : "—";
+  $("cpuFan").textContent = cpuFanObj ? cpuFanObj.value.toFixed(0) + " RPM" : "—";
+  const ccdParts = [];
+  allTemps.forEach((t) => {
+    const n = t.name || "";
+    if (/ccd1/i.test(n)) ccdParts.push("CCD1 " + t.value.toFixed(0) + "°");
+    else if (/ccd2/i.test(n)) ccdParts.push("CCD2 " + t.value.toFixed(0) + "°");
+    else if (/\bsoc\b/i.test(n)) ccdParts.push("SoC " + t.value.toFixed(0) + "°");
+  });
+  $("cpuCcd").textContent = ccdParts.length ? ccdParts.join(" · ") : "—";
+  const cores = h.cpu.cores || [];
+  $("coreCount").textContent = cores.length + " 线程";
+  const coresEl = $("cores");
+  if (coresEl.children.length !== cores.length) {
+    coresEl.innerHTML = cores.map(() => `<div><i style="height:0%"></i></div>`).join("");
+  }
+  for (let i = 0; i < cores.length; i++) {
+    const c = cores[i];
+    const div = coresEl.children[i];
+    div.className = c >= 85 ? "hot" : "";
+    div.firstElementChild.style.height = Math.min(100, c) + "%";
+  }
+  pushHist("cpu", h.cpu.percent);
+  drawSpark($("spCpu"), [{ data: HIST.cpu, color: "var(--ok)" }], 100);
+
+  // 内存
+  setGauge(gauges.mem, h.mem.percent, level(h.mem.percent, th.mem_warn, th.mem_crit));
+  $("memNote").textContent = fmtBytes(h.mem.used) + " / " + fmtBytes(h.mem.total);
+  $("swapTxt").textContent = h.mem.swap_total
+    ? fmtBytes(h.mem.swap_used) + " / " + fmtBytes(h.mem.swap_total) + "（" + h.mem.swap_percent + "%）"
+    : "未启用";
+
+  // 显卡（尊重 applyCards 禁用配置）
+  const g = (h.gpu && h.gpu.gpus && h.gpu.gpus[0]) || null;
+  const gpuPanel = document.querySelector('[data-card="gpu"]');
+  if (DISABLED_CARDS.has("gpu")) {
+    gpuPanel.style.display = "none";
+  } else if (g) {
+    gpuPanel.style.display = "";
+    $("gpuName").textContent = g.name.replace(/^NVIDIA GeForce /, "");
+    // util = 任务管理器口径（PDH 最忙引擎）；util_nvml = nvidia-smi 原值，仅供参考
+    setGauge(gauges.gpu, g.util, level(g.util, 85, 95));
+    const engTxt = h.gpu && h.gpu.engines
+      ? Object.entries(h.gpu.engines).filter(([, v]) => v >= 1)
+          .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v.toFixed(0)}%`).join(" / ")
+      : "";
+    const tipParts = [`占用 ${g.util.toFixed(1)}%（任务管理器口径）`];
+    if (g.util_nvml != null) tipParts.push(`nvidia-smi ${g.util_nvml.toFixed(0)}%`);
+    if (engTxt) tipParts.push(engTxt);
+    $("gpuName").title = tipParts.join(" · ");
+    const tempEl = $("gpuTemp");
+    tempEl.textContent = g.temp == null ? "—" : g.temp.toFixed(0) + " °C";
+    tempEl.className = "v " + level(g.temp, th.gpu_temp_warn, th.gpu_temp_crit);
+    const used = g.mem_used_mb || 0, total = g.mem_total_mb || 1;
+    $("gpuVram").textContent = (used / 1024).toFixed(1) + " / " + (total / 1024).toFixed(0) + " GB";
+    const pct = (used / total) * 100;
+    const bar = $("gpuVramBar");
+    bar.firstElementChild.style.width = pct.toFixed(1) + "%";
+    bar.className = "bar " + level(pct, 85, 95);
+    $("gpuPower").textContent = g.power_w == null ? "—" :
+      g.power_w.toFixed(0) + " W" + (g.power_limit_w ? " / " + g.power_limit_w.toFixed(0) + " W" : "");
+    $("gpuFan").textContent = g.fan == null ? "—" : g.fan.toFixed(0) + " %";
+  } else {
+    gpuPanel.style.display = "none";
+  }
+
+  // 磁盘（复用 DOM 保留宽度动画）
+  const parts = (h.disk && h.disk.partitions) || [];
+  $("diskIo").textContent = "读 " + fmtRate(h.disk && h.disk.read_bps) + " · 写 " + fmtRate(h.disk && h.disk.write_bps);
+  const diskKey = parts.map((p) => p.mount).join("|");
+  const diskEl = $("diskRows");
+  if (!parts.length) {
+    lastDiskKey = "";
+    diskEl.innerHTML = '<div class="empty">没有可显示的分区</div>';
+  } else if (diskKey !== lastDiskKey) {
+    lastDiskKey = diskKey;
+    diskEl.innerHTML = parts.map((p) => {
+      const lv = level(p.percent, th.disk_warn, th.disk_crit);
+      return `<div class="row"><span class="k">${esc(p.mount)}</span>
+        <span class="v">${fmtBytes(p.used)} / ${fmtBytes(p.total)}</span></div>
+        <div class="bar ${lv}"><i style="width:${p.percent}%"></i></div>`;
+    }).join("");
+  } else {
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const row = diskEl.children[i * 2];
+      const bar = diskEl.children[i * 2 + 1];
+      if (row && bar) {
+        row.lastElementChild.textContent = fmtBytes(p.used) + " / " + fmtBytes(p.total);
+        bar.className = "bar " + level(p.percent, th.disk_warn, th.disk_crit);
+        bar.firstElementChild.style.width = p.percent + "%";
+      }
+    }
+  }
+
+  // 进程
+  const top = h.cpu.top || [];
+  $("procs").innerHTML = top.map((p) =>
+    `<tr><td>${esc(p.name)}</td><td class="num">${p.cpu.toFixed(1)}%</td><td class="mem">${fmtBytes(p.mem_mb * 1048576)}</td></tr>`
+  ).join("") || '<tr><td class="empty">正在采集…</td></tr>';
+
+  // 网络（上下行自适应双曲线）
+  const upBps = (h.net && h.net.up_bps) || 0;
+  const downBps = (h.net && h.net.down_bps) || 0;
+  $("netUp").textContent = fmtRate(h.net && h.net.up_bps);
+  $("netDown").textContent = fmtRate(h.net && h.net.down_bps);
+  $("netTotal").textContent = "累计 ↑" + fmtBytes(h.net && h.net.sent_total) + " ↓" + fmtBytes(h.net && h.net.recv_total);
+  pushHist("up", upBps);
+  pushHist("down", downBps);
+  const peak = Math.max(102400, ...HIST.up, ...HIST.down) * 1.15;
+  $("netScale").textContent = "量程 " + fmtRate(peak);
+  drawSpark($("spNet"), [
+    { data: HIST.down, color: "var(--blue)" },
+    { data: HIST.up, color: "var(--ok)" },
+  ], peak);
+
+  // 风扇转速与主板/硬盘温度（CPU 温度已在 CPU 卡片展示，下面不重复；风扇全量置顶展示）
+  const panel = $("sensorPanel");
+  if (DISABLED_CARDS.has("sensors")) {
+    panel.style.display = "none";
+    $("hw").classList.add("no-sensors");
+    return;
+  }
+  const rows = [];
+  allFans.forEach((f) => rows.push(
+    `<div class="row"><span class="k">风扇 · ${esc(f.name)}</span><span class="v" style="color:var(--blue)">${f.value.toFixed(0)} RPM</span></div>`));
+  if (g && g.fan != null) {
+    rows.push(`<div class="row"><span class="k">风扇 · 显卡风扇</span><span class="v" style="color:var(--blue)">${g.fan.toFixed(0)} %</span></div>`);
+  }
+  const isCpuT = (t) => {
+    const n = (t.name || "").toLowerCase(), grp = (t.group || "").toLowerCase();
+    return grp === "cpu" || n === "cpu" || n.startsWith("cpu ") || n.includes("tctl") || n.includes("tdie") || n.includes("ccd");
+  };
+  allTemps.filter((t) => !isCpuT(t)).slice(0, 10).forEach((t) => {
+    const lv = level(t.value, 65, 78);
+    rows.push(`<div class="row"><span class="k">${esc(t.name)}</span><span class="v ${lv}">${t.value.toFixed(1)} °C</span></div>`);
+  });
+  panel.style.display = "";
+  if (rows.length) {
+    $("sensorSrc").textContent = s.source || "内置传感器";
+    $("sensorRows").innerHTML = rows.join("");
+  } else {
+    $("sensorSrc").textContent = "待开启";
+    if (!$("btnEnableSensor")) {
+      $("sensorRows").innerHTML =
+        `<div class="empty">${esc(s.reason || "尚未开启内置传感器")}</div>` +
+        `<div style="margin-top:.3rem"><button class="btn-add" id="btnEnableSensor" type="button">一键开启内置温度/风扇传感器</button></div>`;
+      $("btnEnableSensor").addEventListener("click", async () => {
+        const b = $("btnEnableSensor");
+        b.disabled = true; b.textContent = "正在请求管理员授权…";
+        const { ok, data } = await postJSON("/api/sensors/enable", {});
+        if (!ok) {
+          b.disabled = false;
+          b.textContent = (data && data.error) ? `${data.error}（点击重试）` : "启动失败（点击重试）";
+          return;
+        }
+        b.textContent = (data && data.message) || "已发起授权，正在接入…";
+        setTimeout(() => {
+          const cur = $("btnEnableSensor");
+          if (cur) {
+            cur.disabled = false;
+            cur.textContent = "暂未检测到数据，点击重试（或双击 开启内置传感器.bat）";
+          }
+        }, 15000);
+      });
+    }
+  }
+  $("hw").classList.remove("no-sensors");
+}
+
+/* ---------- Agent 与互通消息渲染 ---------- */
+const STATUS_TXT = {
+  working: "运行中", waiting: "等待确认", stuck: "疑似卡住",
+  error: "异常", lost: "失联", idle: "待命", ended: "已结束",
+};
+const SOURCE_TXT = {
+  claude: "Claude", antigravity: "AGY", codex: "Codex", deepseek: "DSH",
+  doubao: "豆包", custom: "脚本", user: "用户",
+  cursor: "Cursor", trae: "TRAE", "trae-cn": "TRAE", workbuddy: "WorkBuddy", zcode: "ZCode",
+  qoder: "Qoder", kimi: "Kimi", pi: "Pi", opencode: "OpenCode",
+};
+const BRAND_ICON = {
+  claude:      { color: "#e88c5a", icon: "claude.png" },
+  antigravity: { color: "#5cb8ff", icon: "antigravity.png" },
+  codex:       { color: "#50c896", icon: "codex.png", tone: "inv-dark" },
+  deepseek:    { color: "#8b92ff", icon: "deepseek.png" },
+  doubao:      { color: "#45c7d4", icon: "doubao.png?v=2" },
+  cursor:      { color: "#7cc4fa", icon: "cursor.png" },
+  trae:        { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  "trae-cn":   { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  workbuddy:   { color: "#f472b6", icon: "workbuddy.png" },
+  zcode:       { color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
+  qoder:       { color: "#38bdf8", icon: "qoder-dark.png" },
+  kimi:        { color: "#60a5fa", icon: "kimi.png" },
+  pi:          { color: "#fb923c", icon: "pi.png", tone: "inv-dark" },
+  opencode:    { color: "#34d399", icon: "opencode-dark.png" },
+  copilot:     { color: "#7cc4fa", icon: "copilot.png", tone: "inv-dark" },
+  cline:       { color: "#5eead4", icon: "cline.png", tone: "inv-dark" },
+  codebuddy:   { color: "#60a5fa", icon: "codebuddy.png" },
+  qwen:        { color: "#8b92ff", icon: "qwen.png" },
+  glm:         { color: "#5cb8ff", icon: "glm.png" },
+  minimax:     { color: "#f472b6", icon: "minimax.png" },
+  openclaw:    { color: "#e65f55", icon: "openclaw.png" },
+  "roo-code":  { color: "#a78bfa", icon: "roo-code.png", tone: "inv-dark" },
+  custom:      { color: "#f2a644", svg: '<rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M7.5 9.5L10.8 12l-3.3 2.5M12.5 14.5h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' },
+};
+function appIconHtml(src) {
+  const b = BRAND_ICON[src] || { color: "#909cab", svg: '<circle cx="12" cy="12" r="5" fill="currentColor"/>' };
+  if (b.icon) {
+    const cls = b.tone ? ` class="${b.tone}"` : "";
+    return `<span class="app-ico" style="--c-brand:${b.color}"><img src="${esc(apiUrl("/icons/" + b.icon))}" alt="${esc(src)}"${cls}></span>`;
+  }
+  return `<span class="app-ico" style="--c-brand:${b.color}"><svg viewBox="0 0 24 24">${b.svg}</svg></span>`;
+}
+const MSG_STATE_TXT = {
+  queued: "排队待领", delivered: "已送达", replied: "已回复",
+  expired: "已过期", refused: "已拒绝",
+};
+
+function renderAgents(a) {
+  if (!a || !a.agents) return;
+  LAST_AGENTS = a;
+  const c = a.counts || {};
+  $("nWorking").textContent = c.working || 0;
+  $("nWaiting").textContent = c.waiting || 0;
+  $("nStuck").textContent = c.stuck || 0;
+  $("nError").textContent = (c.error || 0) + (c.lost || 0);
+  $("nTotal").textContent = a.total || 0;
+
+  $("agList").innerHTML = a.agents.map((g) => {
+    const prog = g.progress == null ? "" :
+      `<div class="bar"><i style="width:${Math.round(g.progress * 100)}%"></i></div>`;
+    const unread = UNREAD_BY_ID[g.id] || 0;
+    return `<div class="card st-${esc(g.status)}">
+      <div class="c-head">
+        ${appIconHtml(g.source)}
+        <span class="tag">${esc(SOURCE_TXT[g.source] || g.source)}</span>
+        <span>${esc(g.name)}</span>
+        ${unread ? `<span class="tag unread">待领 ${unread}</span>` : ""}
+        <span class="c-status">${esc(STATUS_TXT[g.status] || g.status)}</span>
+      </div>
+      <div class="c-title">${esc(g.title)}</div>
+      <div class="c-meta">
+        <span>${fmtAge(g.age_sec)}</span>
+        ${g.messages ? `<span>消息 ${g.messages}</span>` : ""}
+        ${g.tool_calls ? `<span>工具 ${g.tool_calls}</span>` : ""}
+        ${g.has_subagent ? "<span>含子 agent</span>" : ""}
+      </div>
+      ${g.last_action ? `<div class="c-act">${esc(g.last_action)}</div>` : ""}
+      ${prog}
+    </div>`;
+  }).join("") || '<div class="empty">没有发现 agent</div>';
+
+  // 更新发消息下拉框（保留当前选中值）
+  const sel = $("msgTarget");
+  const prevVal = sel.value;
+  const sendable = a.agents.filter((g) => g.source !== "doubao");
+  const opts = ['<option value="">选择目标会话…</option>'].concat(
+    sendable.slice(0, 25).map((g) =>
+      `<option value="${esc(g.id)}">[${esc(SOURCE_TXT[g.source] || g.source)}] ${esc((g.title || g.name).slice(0, 26))}</option>`
+    )
+  );
+  sel.innerHTML = opts.join("");
+  if (prevVal && sendable.some((g) => g.id === prevVal)) sel.value = prevVal;
+
+  if (ACTIVE_TAB === "events") renderBusFeed();
+}
+
+function renderMessages(m) {
+  if (!m) return;
+  LAST_MSGS = m;
+  const map = {};
+  (m.messages || []).forEach((it) => {
+    if (it.state === "queued") map[it.to] = (map[it.to] || 0) + 1;
+  });
+  UNREAD_BY_ID = map;
+  const q = m.queued || 0;
+  const reg = m.registered || 0;
+  $("busStat").textContent = (q ? `待领 ${q} · ` : "") + (reg ? `在线MCP ${reg}` : "互通就绪");
+  if (LAST_AGENTS) renderAgents(LAST_AGENTS);
+  if (ACTIVE_TAB === "msgs") renderBusFeed();
+}
+
+function renderBusFeed() {
+  const feed = $("busFeed");
+  if (ACTIVE_TAB === "events") {
+    const evs = (LAST_AGENTS && LAST_AGENTS.events) || [];
+    feed.innerHTML = evs.length ? evs.slice(0, 25).map((e) =>
+      `<div class="ev"><span class="t">${fmtClock(e.ts)}</span><span>${esc(e.name)}</span>
+       <span class="to">${esc(STATUS_TXT[e.from] || e.from)} → ${esc(STATUS_TXT[e.to] || e.to)}</span></div>`
+    ).join("") : '<div class="empty">暂无状态变化</div>';
+    return;
+  }
+  const list = (LAST_MSGS && LAST_MSGS.messages) || [];
+  feed.innerHTML = list.length ? list.slice(0, 25).map((m) => {
+    const fromL = SOURCE_TXT[m.from_client] || m.from_client;
+    const toL = SOURCE_TXT[m.to_client] || m.to_client;
+    const stTxt = MSG_STATE_TXT[m.state] || m.state;
+    return `<div class="ev" title="${esc(m.reason || "")}">
+      <span class="t">${fmtClock(m.created_at)}</span>
+      <span class="to">${esc(fromL)}→${esc(toL)}</span>
+      <span class="st-badge st-${esc(m.state)}">${esc(stTxt)}${m.pass ? " #" + m.pass : ""}</span>
+      <span class="msg-prev">${esc(m.preview)}</span>
+    </div>`;
+  }).join("") : '<div class="empty">暂无互通消息（支持 Claude / AGY / Codex / DSH / 脚本）</div>';
+}
+
+/* ---------- 数据源：SSE 优先，断线自动重连恢复 ---------- */
+let es = null, retryTimer = null, demoTimer = null;
+
+function stopDemo() {
+  if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+}
+function startDemo() {
+  if (MODE === "demo") return;
+  MODE = "demo";
+  setSrc("演示数据", "demo");
+  const t0 = Date.now() / 1000;
+  const wave = (b, a, p) => Math.max(0, Math.min(100, b + a * Math.sin((Date.now() / 1000 + t0) / p)));
+  const tick = () => {
+    renderHw({
+      system: { host: "演示主机", cpu_name: "示例 CPU", platform: "演示模式", uptime: 12345 },
+      cpu: { percent: wave(35, 20, 7), freq: { current: 3600 },
+             cores: Array.from({ length: 16 }, () => wave(30, 25, 5 + Math.random() * 6)),
+             top: [{ name: "示例进程.exe", cpu: 12.4, mem_mb: 820 }] },
+      mem: { percent: wave(48, 10, 11), used: 30.8e9, total: 63.9e9, swap_total: 8e9, swap_used: 1.2e9, swap_percent: 15 },
+      disk: { partitions: [{ mount: "C:", used: 336e9, total: 464e9, percent: 72.3 }],
+              read_bps: Math.random() * 5e6, write_bps: Math.random() * 9e6 },
+      net: { up_bps: Math.random() * 3e6, down_bps: Math.random() * 8e6, sent_total: 6.7e9, recv_total: 21e9 },
+      gpu: { available: true, gpus: [{ name: "NVIDIA GeForce RTX 3090", util: wave(40, 30, 9), temp: 58,
+             mem_used_mb: 8192, mem_total_mb: 24576, power_w: 180, power_limit_w: 370, fan: 32 }] },
+      sensors: { source: "演示", temps: [{ name: "CPU Core", value: 52.3 }], fans: [{ name: "CPU Fan", value: 1120 }] },
+    });
+    renderAgents({
+      total: 4,
+      counts: { working: 2, waiting: 1, stuck: 0, error: 0, lost: 0, idle: 1, ended: 0 },
+      agents: [
+        { id: "claude:demo", source: "claude", name: "desktop-dash", status: "working", title: "演示：Claude Code 重构中", age_sec: 12, messages: 48, tool_calls: 19, last_action: "调用 Edit" },
+        { id: "antigravity:demo", source: "antigravity", name: "AGY·Desktop", status: "working", title: "演示：Antigravity 审阅架构", age_sec: 20, messages: 16, tool_calls: 8, last_action: "调用 read_file" },
+        { id: "codex:demo", source: "codex", name: "codex-task", status: "waiting", title: "演示：Codex 等待确认", age_sec: 180, messages: 23, tool_calls: 7, last_action: "确认合并？" },
+        { id: "deepseek:demo", source: "deepseek", name: "dsh-work", status: "idle", title: "演示：DeepSeek Harness 待命", age_sec: 620, messages: 12, tool_calls: 4, last_action: "完成检查" },
+      ],
+      events: [{ ts: Date.now() / 1000 - 60, name: "claude", from: "idle", to: "working" }],
+    });
+    renderMessages({
+      queued: 1, registered: 2, total: 1,
+      messages: [{ created_at: Date.now() / 1000 - 15, from_client: "claude", to_client: "codex", state: "queued", pass: 1, preview: "代码已改完，请帮忙做一轮 code review" }],
+    });
+  };
+  tick();
+  demoTimer = setInterval(tick, 1000);
+}
+
+function scheduleReconnect(delayMs) {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    connectLive();
+  }, delayMs);
+}
+
+async function connectLive() {
+  if (es) { try { es.close(); } catch (_) {} es = null; }
+  try {
+    const cfg = await getJSON("/api/config");
+    if (cfg) { CFG = cfg; applyCards(); }
+  } catch (_) {}
+
+  let hwData = null, agData = null, msgData = null;
+  try {
+    const sum = await getJSON("/api/summary");
+    hwData = sum.hw || null;
+    agData = sum.agents || null;
+    msgData = sum.messages || null;
+  } catch (_) {
+    try {
+      hwData = await getJSON("/api/hw");
+      agData = await getJSON("/api/agents");
+    } catch (e) {
+      MODE = "offline";
+      setSrc("未连接 · 自动重连中", "bad");
+      $("hostSub").textContent = "无法连接 " + (API || location.host) + "，正在重试…";
+      scheduleReconnect(3000);
+      return;
+    }
+  }
+  stopDemo();
+  try { if (hwData) renderHw(hwData); } catch (_) {}
+  try { if (agData) renderAgents(agData); } catch (_) {}
+  try { if (msgData) renderMessages(msgData); } catch (_) {}
+
+  if (new URLSearchParams(location.search).has("nostream")) {
+    setSrc("静态快照", "");
+    return;
+  }
+
+  try {
+    es = new EventSource(apiUrl("/api/stream"));
+  } catch (e) {
+    setSrc("连接失败 · 重试中", "warn");
+    scheduleReconnect(3000);
+    return;
+  }
+  es.addEventListener("hw", (e) => {
+    if (MODE !== "sse") { MODE = "sse"; setSrc("实时 · SSE", "live"); }
+    try { renderHw(JSON.parse(e.data)); } catch (_) {}
+  });
+  es.addEventListener("agents", (e) => {
+    try { renderAgents(JSON.parse(e.data)); } catch (_) {}
+  });
+  es.addEventListener("messages", (e) => {
+    try { renderMessages(JSON.parse(e.data)); } catch (_) {}
+  });
+  es.onerror = () => {
+    if (es) { try { es.close(); } catch (_) {} es = null; }
+    MODE = "reconnecting";
+    setSrc("重连中…", "warn");
+    scheduleReconnect(2500);
+  };
+}
+
+function applyCards() {
+  const cards = CFG.cards || [];
+  DISABLED_CARDS = new Set(cards.filter((c) => c.enabled === false).map((c) => c.id));
+  document.querySelectorAll("[data-card]").forEach((el) => {
+    el.style.display = DISABLED_CARDS.has(el.dataset.card) ? "none" : "";
+  });
+}
+
+function setupComposer() {
+  $("tabMsgs").addEventListener("click", () => {
+    ACTIVE_TAB = "msgs";
+    $("tabMsgs").classList.add("active");
+    $("tabEvents").classList.remove("active");
+    renderBusFeed();
+  });
+  $("tabEvents").addEventListener("click", () => {
+    ACTIVE_TAB = "events";
+    $("tabEvents").classList.add("active");
+    $("tabMsgs").classList.remove("active");
+    renderBusFeed();
+  });
+  $("msgForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const to = $("msgTarget").value;
+    const text = $("msgInput").value.trim();
+    if (!to || !text) {
+      $("busStat").textContent = !to ? "请先选择目标会话" : "消息不能为空";
+      return;
+    }
+    const { ok, data } = await postJSON("/api/msg/send", {
+      to, text, is_user: true, require_reply: true,
+    });
+    if (ok && data.delivered) {
+      $("msgInput").value = "";
+      $("busStat").textContent = "已入队 " + data.id;
+    } else {
+      $("busStat").textContent = data.reason || data.error || "发送失败";
+    }
+  });
+}
+
+/* ---------- Agent MCP 一键接入管理 ---------- */
+let LAST_MCP_JSON = "";
+
+function showMcpToast(msg, isErr) {
+  const el = $("mcpToast");
+  el.textContent = msg;
+  el.className = "m-toast show" + (isErr ? " err" : "");
+}
+
+async function loadMcpStatus() {
+  try {
+    const data = await getJSON("/api/mcp/status");
+    const clients = data.clients || [];
+    const installedCount = clients.filter((c) => c.installed).length;
+    $("btnOpenMcp").textContent = installedCount ? `⚡ MCP 已接入 ${installedCount}` : "⚡ Agent MCP 一键接入";
+
+    // Claude Hook 状态
+    const hookOn = !!data.claude_hook_installed;
+    $("claudeHookBadge").textContent = hookOn ? "已开启" : "未开启";
+    $("claudeHookBadge").className = "m-badge" + (hookOn ? " ok" : "");
+    const hBtn = $("btnClaudeHook");
+    hBtn.textContent = hookOn ? "关闭 Hook" : "开启 Hook";
+    hBtn.className = hookOn ? "btn-del" : "btn-add";
+    hBtn.onclick = async () => {
+      hBtn.disabled = true;
+      const { ok, data: r } = await postJSON("/api/mcp/claude_hook", { enable: !hookOn });
+      hBtn.disabled = false;
+      showMcpToast(ok ? (r.message || "已更新") : (r.error || "操作失败"), !ok);
+      loadMcpStatus();
+    };
+
+    $("mcpClientList").innerHTML = clients.map((c) => {
+      const badges = [
+        c.installed ? '<span class="m-badge ok">已接入 MCP</span>' : "",
+        c.available ? '<span class="m-badge det">本机已检测</span>' : '<span class="m-badge">未检测到目录</span>',
+      ].join("");
+      const btn = c.installed
+        ? `<button class="btn-del" data-mcp-act="uninstall" data-cid="${esc(c.id)}">移除 MCP</button>`
+        : `<button class="btn-add" data-mcp-act="install" data-cid="${esc(c.id)}">一键添加 MCP</button>`;
+      return `<div class="m-row ${c.installed ? "installed" : ""}">
+        <div class="m-info">
+          <div class="m-name"><span>${esc(c.name)}</span>${badges}</div>
+          <div class="m-path" title="${esc(c.config_path)}">${esc(c.config_path)}</div>
+          <div class="m-note">${esc(c.notes)}</div>
+        </div>
+        <div class="m-act">${btn}</div>
+      </div>`;
+    }).join("");
+
+    LAST_MCP_JSON = JSON.stringify(data.generic_json || {}, null, 2);
+    $("mcpGenericJson").textContent = LAST_MCP_JSON;
+  } catch (e) {
+    $("mcpClientList").innerHTML = '<div class="empty">无法读取 MCP 状态，请确认采集服务 server.py 正在运行。</div>';
+  }
+}
+
+function setupMcpModal() {
+  const open = () => {
+    $("mcpModal").classList.add("open");
+    $("mcpToast").classList.remove("show");
+    loadMcpStatus();
+  };
+  const close = () => {
+    $("mcpModal").classList.remove("open");
+    if (location.hash === "#mcp") history.replaceState(null, "", location.pathname + location.search);
+  };
+  $("btnOpenMcp").addEventListener("click", open);
+  $("btnMcpClose").addEventListener("click", close);
+  $("btnMcpRefresh").addEventListener("click", loadMcpStatus);
+  $("mcpModal").addEventListener("click", (ev) => { if (ev.target === $("mcpModal")) close(); });
+  $("mcpClientList").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-mcp-act]");
+    if (!btn) return;
+    const act = btn.dataset.mcpAct, cid = btn.dataset.cid;
+    btn.disabled = true;
+    const { ok, data } = await postJSON(act === "install" ? "/api/mcp/install" : "/api/mcp/uninstall", { client: cid });
+    btn.disabled = false;
+    showMcpToast(ok ? (data.message || "操作成功") : (data.error || "操作失败"), !ok);
+    loadMcpStatus();
+  });
+  $("btnCopyMcpJson").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(LAST_MCP_JSON);
+      showMcpToast("已复制通用 MCP 配置 JSON", false);
+    } catch (_) {
+      showMcpToast("复制失败，请手动选中下方文本复制", true);
+    }
+  });
+  window.addEventListener("hashchange", () => { if (location.hash === "#mcp") open(); });
+  if (location.hash === "#mcp") open();
+}
+
+function boot() {
+  const qs = new URLSearchParams(location.search);
+  const forceDemo = qs.has("demo");
+  const applyLayout = () => {
+    document.documentElement.classList.toggle("portrait", window.innerWidth / window.innerHeight < 1);
+  };
+  applyLayout();
+  window.addEventListener("resize", applyLayout);
+  gauges = {
+    cpu: buildGauge($("gCpu"), "%"),
+    mem: buildGauge($("gMem"), "%"),
+    gpu: buildGauge($("gGpu"), "%"),
+  };
+  setupComposer();
+  setupMcpModal();
+  setInterval(() => { $("clock").textContent = fmtClock(Date.now() / 1000); }, 1000);
+  $("clock").textContent = fmtClock(Date.now() / 1000);
+
+  if (forceDemo) { startDemo(); return; }
+  connectLive();
+  loadMcpStatus();
+}
+boot();
+</script>
+</body>
+</html>

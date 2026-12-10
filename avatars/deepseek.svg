@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg_deepseek" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#8b92ff" stop-opacity="0.26"/>
+      <stop offset="48%" stop-color="#111a2b" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#090e18" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="halo_deepseek" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#8b92ff" stop-opacity="0.42"/>
+      <stop offset="60%" stop-color="#6366f1" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#8b92ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hair_deepseek" x1="25%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#5d6ee0"/>
+      <stop offset="42%" stop-color="#253166"/>
+      <stop offset="100%" stop-color="#131938"/>
+    </linearGradient>
+    <linearGradient id="coat_deepseek" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171d38"/>
+      <stop offset="100%" stop-color="#0d1124"/>
+    </linearGradient>
+    <linearGradient id="skin_deepseek" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#fce6d8"/>
+      <stop offset="100%" stop-color="#f5d2be"/>
+    </linearGradient>
+    <linearGradient id="rim_deepseek" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8b92ff" stop-opacity="0.9"/>
+      <stop offset="55%" stop-color="#6366f1" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#8b92ff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow_deepseek" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="frame_deepseek">
+      <rect x="0" y="0" width="512" height="512" rx="0"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frame_deepseek)">
+    <!-- Studio Backdrop -->
+    <rect width="512" height="512" fill="url(#bg_deepseek)"/>
+    <circle cx="256" cy="236" r="215" fill="url(#halo_deepseek)"/>
+
+    <!-- Subtle Cyber Studio Orbital Rings & Starlight Motes -->
+    <ellipse cx="256" cy="240" rx="198" ry="158" fill="none" stroke="#8b92ff" stroke-opacity="0.16" stroke-width="1.4" transform="rotate(-14 256 240)"/>
+    <ellipse cx="256" cy="240" rx="166" ry="166" fill="none" stroke="#6366f1" stroke-opacity="0.12" stroke-width="1" stroke-dasharray="5 9"/>
+    <circle cx="96" cy="112" r="2.6" fill="#8b92ff" opacity="0.72" filter="url(#glow_deepseek)"/>
+    <circle cx="422" cy="138" r="2.2" fill="#ffffff" opacity="0.68"/>
+    <circle cx="406" cy="282" r="2.8" fill="#8b92ff" opacity="0.58" filter="url(#glow_deepseek)"/>
+    <circle cx="110" cy="304" r="2" fill="#6366f1" opacity="0.64"/>
+    <circle cx="348" cy="82" r="1.8" fill="#8b92ff" opacity="0.55"/>
+
+    <!-- Back Hair Silhouette -->
+    
+          <path d="M148 214 C138 122 184 74 256 74 C328 74 374 122 364 214 C360 256 348 292 336 312 L176 312 C164 292 152 256 148 214 Z" fill="url(#hair_deepseek)" stroke="#0b0f24" stroke-width="2.2"/>
+        
+
+    <!-- Shoulders & Cyber Studio Outfit -->
+    <g id="outfit">
+      <!-- Neck -->
+      <path d="M222 308 L290 308 L294 366 C272 380 240 380 218 366 Z" fill="url(#skin_deepseek)"/>
+      <path d="M224 316 C244 334 268 334 288 316 L288 334 C268 346 244 346 224 334 Z" fill="#e8bfa8" opacity="0.65"/>
+
+      <!-- Inner Top -->
+      <path d="M188 352 Q256 376 324 352 L346 512 L166 512 Z" fill="#242c54"/>
+      <!-- Collar / Tech Seam -->
+      <path d="M206 356 Q256 388 306 356" fill="none" stroke="#8b92ff" stroke-width="2.6" stroke-opacity="0.75"/>
+
+      <!-- Main Jacket / Coat -->
+      <path d="M98 512 C108 424 142 368 206 350 L238 418 L256 446 L274 418 L306 350 C370 368 404 424 414 512 Z" fill="url(#coat_deepseek)" stroke="#0a0f1a" stroke-width="2.5"/>
+      <!-- Lapels & Accent Trim -->
+      <path d="M204 350 L256 448 L226 456 L186 382 Z" fill="#0d1124" stroke="#8b92ff" stroke-opacity="0.52" stroke-width="1.8"/>
+      <path d="M308 350 L256 448 L286 456 L326 382 Z" fill="#0d1124" stroke="#8b92ff" stroke-opacity="0.52" stroke-width="1.8"/>
+      <!-- Glowing Rim Accent on Shoulders -->
+      <path d="M108 492 C118 422 148 374 202 356" fill="none" stroke="url(#rim_deepseek)" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="M404 492 C394 422 364 374 310 356" fill="none" stroke="url(#rim_deepseek)" stroke-width="2.4" stroke-linecap="round" opacity="0.72"/>
+      <!-- Chest Emblem -->
+      <path d="M256 458 L266 472 L256 486 L246 472 Z" fill="#8b92ff" opacity="0.88" filter="url(#glow_deepseek)"/>
+    </g>
+
+    <!-- Ears -->
+    <path d="M168 228 C154 228 152 258 164 270 C168 274 174 272 176 266" fill="url(#skin_deepseek)" stroke="#e8bfa8" stroke-width="2"/>
+    <path d="M344 228 C358 228 360 258 348 270 C344 274 338 272 336 266" fill="url(#skin_deepseek)" stroke="#e8bfa8" stroke-width="2"/>
+
+    <!-- Face -->
+    <path d="M174 190 C174 134 210 108 256 108 C302 108 338 134 338 190 C338 250 324 290 294 314 C276 328 266 333 256 333 C246 333 236 328 218 314 C188 290 174 250 174 190 Z" fill="url(#skin_deepseek)" stroke="#d9aa90" stroke-width="1.8"/>
+
+    <!-- Soft Blush -->
+    <ellipse cx="206" cy="264" rx="18" ry="8.5" fill="#ff8f9c" opacity="0.22"/>
+    <ellipse cx="306" cy="264" rx="18" ry="8.5" fill="#ff8f9c" opacity="0.22"/>
+
+    <!-- Anime Eyes -->
+    <g id="eyes">
+      <!-- Left Eye -->
+      <path d="M196 232 Q215 218 234 231 Q216 246 196 232 Z" fill="#ffffff"/>
+      <ellipse cx="216" cy="233" rx="12.5" ry="13.5" fill="#4f5bd5"/>
+      <ellipse cx="216" cy="235" rx="7.2" ry="8.2" fill="#0d1322"/>
+      <ellipse cx="216" cy="240" rx="8.5" ry="4.5" fill="#8b92ff" opacity="0.58"/>
+      <circle cx="211" cy="227" r="4.2" fill="#ffffff"/>
+      <circle cx="222" cy="238" r="2.0" fill="#ffffff" opacity="0.88"/>
+      <path d="M192 230 Q215 214 237 229" fill="none" stroke="#182032" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M198 242 Q216 248 232 242" fill="none" stroke="#182032" stroke-width="1.4" stroke-linecap="round" opacity="0.45"/>
+
+      <!-- Right Eye -->
+      <path d="M278 231 Q297 218 316 232 Q296 246 278 231 Z" fill="#ffffff"/>
+      <ellipse cx="296" cy="233" rx="12.5" ry="13.5" fill="#4f5bd5"/>
+      <ellipse cx="296" cy="235" rx="7.2" ry="8.2" fill="#0d1322"/>
+      <ellipse cx="296" cy="240" rx="8.5" ry="4.5" fill="#8b92ff" opacity="0.58"/>
+      <circle cx="291" cy="227" r="4.2" fill="#ffffff"/>
+      <circle cx="302" cy="238" r="2.0" fill="#ffffff" opacity="0.88"/>
+      <path d="M275 229 Q297 214 320 230" fill="none" stroke="#182032" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M280 242 Q296 248 314 242" fill="none" stroke="#182032" stroke-width="1.4" stroke-linecap="round" opacity="0.45"/>
+    </g>
+
+    <!-- Nose -->
+    <path d="M256 250 L253 262 Q256 265 259 262" fill="none" stroke="#c9957c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Brows & Mouth -->
+    
+          <path d="M196 206 Q216 202 236 208" fill="none" stroke="#182047" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M276 208 Q296 202 316 206" fill="none" stroke="#182047" stroke-width="3.2" stroke-linecap="round"/>
+        
+    
+          <path d="M242 287 Q258 293 274 283" fill="none" stroke="#ad6c72" stroke-width="2.8" stroke-linecap="round"/>
+        
+
+    <!-- Front Hair Bangs & Highlights -->
+    
+          <path d="M148 208 C150 120 192 76 256 76 C320 76 362 120 364 208 C350 182 338 164 326 154 C322 190 310 218 294 230 C296 194 286 168 268 154 C258 194 240 218 222 226 C226 190 220 168 206 156 C192 184 182 212 176 232 C170 202 166 180 158 172 C154 186 150 198 148 208 Z" fill="url(#hair_deepseek)" stroke="#0b0f24" stroke-width="2"/>
+          <!-- Electric Indigo Highlight Strand -->
+          <path d="M266 150 C258 184 244 206 230 220" fill="none" stroke="#9aa0ff" stroke-width="4.5" stroke-linecap="round" opacity="0.72"/>
+          <path d="M192 128 Q256 106 320 128" fill="none" stroke="#a5b4fc" stroke-width="4.5" stroke-linecap="round" opacity="0.38"/>
+        
+
+    <!-- Signature Accessory -->
+    
+          <!-- High Cyber Collar with Indigo Light Piping -->
+          <path d="M188 354 L208 322 L236 376 L276 376 L304 322 L324 354 L298 410 L214 410 Z" fill="#171e3b" stroke="#8b92ff" stroke-width="2.4"/>
+          <path d="M206 334 L228 380 M306 334 L284 380" stroke="#8b92ff" stroke-width="2.4" stroke-linecap="round" filter="url(#glow_deepseek)"/>
+        
+  </g>
+</svg>

@@ -1,0 +1,57 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "open_browser": true,
+  "hw_interval": 1.0,
+  "agent_interval": 3.0,
+  "proc_interval": 5.0,
+  "sensor_interval": 3.0,
+  "disk_interval": 15.0,
+  "top_processes": 8,
+  "thresholds": {
+    "cpu_warn": 80,
+    "cpu_crit": 92,
+    "mem_warn": 80,
+    "mem_crit": 92,
+    "gpu_temp_warn": 75,
+    "gpu_temp_crit": 88,
+    "disk_warn": 85,
+    "disk_crit": 95,
+    "working_seconds": 120,
+    "stuck_minutes": 10,
+    "ended_minutes": 30
+  },
+  "paths": {
+    "doubao_sessions": "",
+    "claude_projects": "",
+    "codebuddy_projects": "",
+    "codex_sessions": "",
+    "antigravity_home": "",
+    "dsh_sessions": ""
+  },
+  "messaging": {
+    "enabled": true,
+    "max_passes": 10,
+    "require_reply_mode": "when_needed",
+    "allow_active_delivery": false,
+    "retention_days": 7,
+    "message_ttl_seconds": 3600,
+    "clients": {
+      "claude": { "enabled": true },
+      "codebuddy": { "enabled": true },
+      "antigravity": { "enabled": true },
+      "codex": { "enabled": true },
+      "deepseek": { "enabled": true },
+      "custom": { "enabled": true }
+    }
+  },
+  "cards": [
+    { "id": "cpu", "enabled": true },
+    { "id": "mem", "enabled": true },
+    { "id": "gpu", "enabled": true },
+    { "id": "disk", "enabled": true },
+    { "id": "net", "enabled": true },
+    { "id": "sensors", "enabled": true },
+    { "id": "procs", "enabled": true }
+  ]
+}

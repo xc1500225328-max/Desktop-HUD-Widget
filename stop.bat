@@ -1,0 +1,5 @@
+@echo off
+cd /d "%~dp0"
+rem Stop only the Python process serving this dashboard (by server.pid or listening on configured port 8765)
+powershell -NoProfile -Command "$pidFile = Join-Path (Get-Location) 'server.pid'; $pids = New-Object System.Collections.Generic.HashSet[int]; if (Test-Path $pidFile) { $raw = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1); if ($raw -and $raw.Trim() -match '^\d+$') { [void]$pids.Add([int]$raw.Trim()) }; Remove-Item $pidFile -Force -ErrorAction SilentlyContinue }; $port = 8765; $cfgFile = Join-Path (Get-Location) 'config.json'; if (Test-Path $cfgFile) { try { $cfg = Get-Content $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json; if ($cfg.port) { $port = [int]$cfg.port } } catch {} }; Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object { [void]$pids.Add([int]$_.OwningProcess) }; foreach ($id in $pids) { $proc = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($proc -and $proc.ProcessName -like 'python*') { Write-Output ('Stopping PID ' + $id); Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }"
+exit /b 0

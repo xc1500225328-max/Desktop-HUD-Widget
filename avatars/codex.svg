@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg_codex" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#50c896" stop-opacity="0.26"/>
+      <stop offset="48%" stop-color="#111a2b" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#090e18" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="halo_codex" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#50c896" stop-opacity="0.42"/>
+      <stop offset="60%" stop-color="#2dd4bf" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#50c896" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hair_codex" x1="25%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#4e6078"/>
+      <stop offset="42%" stop-color="#2c3645"/>
+      <stop offset="100%" stop-color="#161d29"/>
+    </linearGradient>
+    <linearGradient id="coat_codex" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#152624"/>
+      <stop offset="100%" stop-color="#0d171a"/>
+    </linearGradient>
+    <linearGradient id="skin_codex" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#fce6d8"/>
+      <stop offset="100%" stop-color="#f5d2be"/>
+    </linearGradient>
+    <linearGradient id="rim_codex" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#50c896" stop-opacity="0.9"/>
+      <stop offset="55%" stop-color="#2dd4bf" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#50c896" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow_codex" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="frame_codex">
+      <rect x="0" y="0" width="512" height="512" rx="0"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frame_codex)">
+    <!-- Studio Backdrop -->
+    <rect width="512" height="512" fill="url(#bg_codex)"/>
+    <circle cx="256" cy="236" r="215" fill="url(#halo_codex)"/>
+
+    <!-- Subtle Cyber Studio Orbital Rings & Starlight Motes -->
+    <ellipse cx="256" cy="240" rx="198" ry="158" fill="none" stroke="#50c896" stroke-opacity="0.16" stroke-width="1.4" transform="rotate(-14 256 240)"/>
+    <ellipse cx="256" cy="240" rx="166" ry="166" fill="none" stroke="#2dd4bf" stroke-opacity="0.12" stroke-width="1" stroke-dasharray="5 9"/>
+    <circle cx="96" cy="112" r="2.6" fill="#50c896" opacity="0.72" filter="url(#glow_codex)"/>
+    <circle cx="422" cy="138" r="2.2" fill="#ffffff" opacity="0.68"/>
+    <circle cx="406" cy="282" r="2.8" fill="#50c896" opacity="0.58" filter="url(#glow_codex)"/>
+    <circle cx="110" cy="304" r="2" fill="#2dd4bf" opacity="0.64"/>
+    <circle cx="348" cy="82" r="1.8" fill="#50c896" opacity="0.55"/>
+
+    <!-- Back Hair Silhouette -->
+    
+          <path d="M146 218 C134 128 176 74 256 72 C336 74 378 128 366 218 C362 246 350 274 340 288 L172 288 C162 274 150 246 146 218 Z" fill="url(#hair_codex)" stroke="#0e141f" stroke-width="2.4"/>
+        
+
+    <!-- Shoulders & Cyber Studio Outfit -->
+    <g id="outfit">
+      <!-- Neck -->
+      <path d="M222 308 L290 308 L294 366 C272 380 240 380 218 366 Z" fill="url(#skin_codex)"/>
+      <path d="M224 316 C244 334 268 334 288 316 L288 334 C268 346 244 346 224 334 Z" fill="#e8bfa8" opacity="0.65"/>
+
+      <!-- Inner Top -->
+      <path d="M188 352 Q256 376 324 352 L346 512 L166 512 Z" fill="#1d3833"/>
+      <!-- Collar / Tech Seam -->
+      <path d="M206 356 Q256 388 306 356" fill="none" stroke="#50c896" stroke-width="2.6" stroke-opacity="0.75"/>
+
+      <!-- Main Jacket / Coat -->
+      <path d="M98 512 C108 424 142 368 206 350 L238 418 L256 446 L274 418 L306 350 C370 368 404 424 414 512 Z" fill="url(#coat_codex)" stroke="#0a0f1a" stroke-width="2.5"/>
+      <!-- Lapels & Accent Trim -->
+      <path d="M204 350 L256 448 L226 456 L186 382 Z" fill="#0d171a" stroke="#50c896" stroke-opacity="0.52" stroke-width="1.8"/>
+      <path d="M308 350 L256 448 L286 456 L326 382 Z" fill="#0d171a" stroke="#50c896" stroke-opacity="0.52" stroke-width="1.8"/>
+      <!-- Glowing Rim Accent on Shoulders -->
+      <path d="M108 492 C118 422 148 374 202 356" fill="none" stroke="url(#rim_codex)" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="M404 492 C394 422 364 374 310 356" fill="none" stroke="url(#rim_codex)" stroke-width="2.4" stroke-linecap="round" opacity="0.72"/>
+      <!-- Chest Emblem -->
+      <path d="M256 458 L266 472 L256 486 L246 472 Z" fill="#50c896" opacity="0.88" filter="url(#glow_codex)"/>
+    </g>
+
+    <!-- Ears -->
+    <path d="M168 228 C154 228 152 258 164 270 C168 274 174 272 176 266" fill="url(#skin_codex)" stroke="#e8bfa8" stroke-width="2"/>
+    <path d="M344 228 C358 228 360 258 348 270 C344 274 338 272 336 266" fill="url(#skin_codex)" stroke="#e8bfa8" stroke-width="2"/>
+
+    <!-- Face -->
+    <path d="M174 190 C174 134 210 108 256 108 C302 108 338 134 338 190 C338 250 324 290 294 314 C276 328 266 333 256 333 C246 333 236 328 218 314 C188 290 174 250 174 190 Z" fill="url(#skin_codex)" stroke="#d9aa90" stroke-width="1.8"/>
+
+    <!-- Soft Blush -->
+    <ellipse cx="206" cy="264" rx="18" ry="8.5" fill="#ff8f9c" opacity="0.22"/>
+    <ellipse cx="306" cy="264" rx="18" ry="8.5" fill="#ff8f9c" opacity="0.22"/>
+
+    <!-- Anime Eyes -->
+    <g id="eyes">
+      <!-- Left Eye -->
+      <path d="M196 232 Q215 218 234 231 Q216 246 196 232 Z" fill="#ffffff"/>
+      <ellipse cx="216" cy="233" rx="12.5" ry="13.5" fill="#1d8a64"/>
+      <ellipse cx="216" cy="235" rx="7.2" ry="8.2" fill="#0d1322"/>
+      <ellipse cx="216" cy="240" rx="8.5" ry="4.5" fill="#50c896" opacity="0.58"/>
+      <circle cx="211" cy="227" r="4.2" fill="#ffffff"/>
+      <circle cx="222" cy="238" r="2.0" fill="#ffffff" opacity="0.88"/>
+      <path d="M192 230 Q215 214 237 229" fill="none" stroke="#182032" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M198 242 Q216 248 232 242" fill="none" stroke="#182032" stroke-width="1.4" stroke-linecap="round" opacity="0.45"/>
+
+      <!-- Right Eye -->
+      <path d="M278 231 Q297 218 316 232 Q296 246 278 231 Z" fill="#ffffff"/>
+      <ellipse cx="296" cy="233" rx="12.5" ry="13.5" fill="#1d8a64"/>
+      <ellipse cx="296" cy="235" rx="7.2" ry="8.2" fill="#0d1322"/>
+      <ellipse cx="296" cy="240" rx="8.5" ry="4.5" fill="#50c896" opacity="0.58"/>
+      <circle cx="291" cy="227" r="4.2" fill="#ffffff"/>
+      <circle cx="302" cy="238" r="2.0" fill="#ffffff" opacity="0.88"/>
+      <path d="M275 229 Q297 214 320 230" fill="none" stroke="#182032" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M280 242 Q296 248 314 242" fill="none" stroke="#182032" stroke-width="1.4" stroke-linecap="round" opacity="0.45"/>
+    </g>
+
+    <!-- Nose -->
+    <path d="M256 250 L253 262 Q256 265 259 262" fill="none" stroke="#c9957c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Brows & Mouth -->
+    
+          <path d="M195 207 Q216 202 236 208" fill="none" stroke="#18202c" stroke-width="3.4" stroke-linecap="round"/>
+          <path d="M276 208 Q296 202 317 207" fill="none" stroke="#18202c" stroke-width="3.4" stroke-linecap="round"/>
+        
+    
+          <path d="M242 287 Q258 294 273 283" fill="none" stroke="#a66860" stroke-width="2.9" stroke-linecap="round"/>
+        
+
+    <!-- Front Hair Bangs & Highlights -->
+    
+          <path d="M148 206 C150 118 192 74 256 74 C320 74 362 118 364 206 C348 176 336 158 320 148 C322 178 314 204 302 214 C298 182 286 160 268 150 C264 186 250 208 238 218 C236 184 226 162 212 152 C202 182 192 204 182 216 C176 188 170 168 162 162 C156 180 152 196 148 206 Z" fill="url(#hair_codex)" stroke="#0e141f" stroke-width="2.2"/>
+          <path d="M192 128 Q256 106 320 128" fill="none" stroke="#8de8c4" stroke-width="4.5" stroke-linecap="round" opacity="0.34"/>
+        
+
+    <!-- Signature Accessory -->
+    
+          <!-- Sleek Geek Glasses -->
+          <rect x="184" y="216" width="60" height="36" rx="10" fill="#50c896" fill-opacity="0.09" stroke="#a7f3d0" stroke-width="2.4"/>
+          <rect x="268" y="216" width="60" height="36" rx="10" fill="#50c896" fill-opacity="0.09" stroke="#a7f3d0" stroke-width="2.4"/>
+          <path d="M244 232 Q256 228 268 232" fill="none" stroke="#a7f3d0" stroke-width="2.4"/>
+          <path d="M192 223 L204 223" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.62"/>
+          <path d="M276 223 L288 223" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.62"/>
+          <!-- Neck Headphones -->
+          <path d="M194 352 C194 388 318 388 318 352" fill="none" stroke="#223532" stroke-width="11" stroke-linecap="round"/>
+          <rect x="176" y="338" width="22" height="34" rx="9" fill="#172b28" stroke="#50c896" stroke-width="2.4"/>
+          <rect x="314" y="338" width="22" height="34" rx="9" fill="#172b28" stroke="#50c896" stroke-width="2.4"/>
+        
+  </g>
+</svg>
