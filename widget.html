@@ -257,6 +257,7 @@ html.locked .tools{display:none}
 .chip b{font-family:var(--mono);font-size:13.5px;font-weight:700}
 .chip span{font-size:10px;color:var(--dim)}
 .chip.s-working b{color:var(--ok)}
+.chip.s-thinking b{color:var(--blue)}
 .chip.s-waiting b,.chip.s-stuck b{color:var(--warn)}
 .chip.s-error b{color:var(--bad)}
 
@@ -277,12 +278,15 @@ html.locked .tools{display:none}
   width:5px;height:5px;border-radius:50%;flex:none;background:var(--faint);
 }
 .st-working .ar-live{color:var(--ok)}
+.st-thinking .ar-live{color:var(--blue)}
 .st-working .ar-live .lv-dot{background:var(--ok);box-shadow:0 0 6px var(--ok);animation:pulse 1.6s infinite}
+.st-thinking .ar-live .lv-dot{background:var(--blue);box-shadow:0 0 6px var(--blue);animation:pulse 2.2s infinite}
 .st-waiting .ar-live,.st-stuck .ar-live{color:var(--warn)}
 .st-waiting .ar-live .lv-dot,.st-stuck .ar-live .lv-dot{background:var(--warn)}
 .ar-live span.lv-txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .ar.st-working{border-left-color:var(--ok)}
+.ar.st-thinking{border-left-color:var(--blue)}
 .ar.st-waiting,.ar.st-stuck{border-left-color:var(--warn);background:rgba(242,166,68,.06);border-color:rgba(242,166,68,.18)}
 .ar.st-error,.ar.st-lost{border-left-color:var(--bad);background:rgba(230,95,85,.07);border-color:rgba(230,95,85,.22)}
 .ar.st-idle{border-left-color:var(--blue)}
@@ -316,6 +320,7 @@ html[data-theme="frost"] .app-ico img.inv-dark{filter:none}
 html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
 .app-ico svg{width:12px;height:12px;display:block}
 .st-working .app-ico{box-shadow:0 0 8px color-mix(in srgb,var(--c-brand,var(--ok)) 38%,transparent)}
+.st-thinking .app-ico{box-shadow:0 0 8px color-mix(in srgb,var(--c-brand,var(--blue)) 34%,transparent)}
 .src{
   font-size:9.5px;font-weight:600;padding:0 5px;border-radius:4px;flex:none;line-height:16px;
   color:var(--c-brand,var(--dim));
@@ -325,6 +330,7 @@ html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
 .at{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
 .aa{font-family:var(--mono);font-size:10px;color:var(--faint);flex:none}
 .st-working .aa{color:var(--ok)}
+.st-thinking .aa{color:var(--blue)}
 .st-waiting .aa,.st-stuck .aa{color:var(--warn)}
 .st-error .aa,.st-lost .aa{color:var(--bad)}
 .st-idle .aa{color:var(--blue)}
@@ -412,7 +418,9 @@ html.perf-eco .dispatch-mask{
 }
 html.perf-eco .live-dot.live,
 html.perf-eco .st-working .ar-live .lv-dot,
+html.perf-eco .st-thinking .ar-live .lv-dot,
 html.perf-eco .card.st-working .scard-art img,
+html.perf-eco .card.st-thinking .scard-art img,
 html.perf-eco .ring-fill,
 html.perf-eco .bar-fill{
   animation:none !important;
@@ -865,7 +873,7 @@ function renderHw(h) {
 }
 
 /* ---------- 渲染 Agent & 互通动态 ---------- */
-const STATUS_TXT = { working: "运行", waiting: "等待", stuck: "卡住", error: "异常", lost: "失联", idle: "待命", ended: "结束" };
+const STATUS_TXT = { working: "运行", thinking: "思考", waiting: "等待", stuck: "卡住", error: "异常", lost: "失联", idle: "待命", ended: "结束" };
 const BRAND = {
   claude:      { label: "Claude", color: "#e88c5a", icon: "claude.png" },
   antigravity: { label: "AGY",    color: "#5cb8ff", icon: "antigravity.png" },
@@ -905,7 +913,7 @@ function iconHtml(src) {
 function renderAgents(a) {
   if (!a || !a.agents) return;
   const c = a.counts || {};
-  const nw = c.working || 0, nwt = c.waiting || 0, nst = c.stuck || 0, ne = (c.error || 0) + (c.lost || 0);
+  const nw = (c.working || 0) + (c.thinking || 0), nwt = c.waiting || 0, nst = c.stuck || 0, ne = (c.error || 0) + (c.lost || 0);
   $("nWorking").textContent = nw;
   $("nWaiting").textContent = nwt;
   $("nStuck").textContent = nst;

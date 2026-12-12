@@ -434,6 +434,7 @@ html[data-layout="landscape"][data-vp="compact"] .svc-lang-btn{height:16px;paddi
   min-width:0;
 }
 .ag-card.st-working{border-left-color:var(--ok);background:rgba(76,211,173,.05)}
+.ag-card.st-thinking{border-left-color:var(--blue);background:rgba(92,184,255,.05)}
 .ag-card.st-waiting,.ag-card.st-stuck{
   border-left-color:var(--warn);background:rgba(242,166,68,.07);border-color:rgba(242,166,68,.24);
 }
@@ -491,7 +492,9 @@ html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
 .ag-row2{display:flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--dim)}
 .ag-row2 .lv-dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none}
 .st-working .ag-row2{color:var(--ok)}
+.st-thinking .ag-row2{color:var(--blue)}
 .st-working .ag-row2 .lv-dot{background:var(--ok);box-shadow:0 0 7px var(--ok);animation:pulse 1.5s infinite}
+.st-thinking .ag-row2 .lv-dot{background:var(--blue);box-shadow:0 0 7px var(--blue);animation:pulse 2.2s infinite}
 .st-review .ag-row2{color:var(--ok)}
 .st-review .ag-row2 .lv-dot{background:var(--ok)}
 .st-waiting .ag-row2,.st-stuck .ag-row2{color:var(--warn)}
@@ -504,6 +507,7 @@ html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
   background:var(--sub2);color:var(--dim);white-space:nowrap;
 }
 .st-working .ag-badge{background:rgba(76,211,173,.16);color:var(--ok)}
+.st-thinking .ag-badge{background:rgba(92,184,255,.16);color:var(--blue)}
 .st-review .ag-badge{background:rgba(76,211,173,.24);color:var(--ok);border:1px solid rgba(76,211,173,.5)}
 .st-waiting .ag-badge,.st-stuck .ag-badge{background:rgba(242,166,68,.18);color:var(--warn)}
 .st-error .ag-badge,.st-lost .ag-badge{background:rgba(230,95,85,.2);color:var(--bad)}
@@ -542,6 +546,21 @@ html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
   box-shadow:0 0 16px rgba(76,211,173,.26);
   animation:reviewGlow 2.4s ease-in-out infinite;
 }
+/* 思考中：同属"进行中"，但用品牌蓝区分于"运行中"的绿，
+   底部扫光换成更慢的呼吸，表达"在想"而不是"在跑" */
+.scard.st-thinking{
+  border-color:color-mix(in srgb,var(--c-brand,var(--blue)) 62%,var(--blue));
+  box-shadow:0 0 16px color-mix(in srgb,var(--c-brand,var(--blue)) 20%,transparent);
+}
+.scard.st-thinking::after{
+  content:"";position:absolute;left:0;right:0;bottom:0;height:2px;
+  background:linear-gradient(90deg,transparent,var(--c-brand,var(--blue)),#fff,
+    var(--c-brand,var(--blue)),transparent);
+  background-size:200% 100%;animation:studioSweep 3.6s linear infinite;
+}
+.scard.st-thinking .scard-st{background:rgba(92,184,255,.18);color:var(--blue)}
+.scard.st-thinking .scard-bubble{color:var(--blue);border-color:rgba(92,184,255,.28)}
+.scard.st-thinking .scard-art img{animation:avatarBreathe 3.8s ease-in-out infinite}
 .scard.st-waiting,.scard.st-stuck{
   border-color:rgba(242,166,68,.55);
 }
@@ -1598,7 +1617,9 @@ html.perf-eco .wave-svg,
 html.perf-eco .orbit-svg{contain:layout paint}
 html.perf-eco .live-pill.live .ld,
 html.perf-eco .st-working .ag-row2 .lv-dot,
+html.perf-eco .st-thinking .ag-row2 .lv-dot,
 html.perf-eco .scard.st-working .scard-art img,
+html.perf-eco .scard.st-thinking .scard-art img,
 html.perf-eco .star-field i,
 html.perf-eco .orbit-star,
 html.perf-eco .orbit-spin-slow,
@@ -2939,14 +2960,14 @@ function iconHtml(src, small = false) {
 }
 
 /* ---------- 渲染 Agent 看板 + AIROOM 拟人化角色墙 + MCP 实时流 ---------- */
-const STATUS_ZH = { working: "运行中", waiting: "等待回复", stuck: "卡住", error: "异常", lost: "失联", idle: "待命", ended: "已结束", offline: "待机" };
+const STATUS_ZH = { working: "运行中", thinking: "思考中", waiting: "等待回复", stuck: "卡住", error: "异常", lost: "失联", idle: "待命", ended: "已结束", offline: "待机" };
 const DEFAULT_AVATAR_ROSTER = {
-  antigravity: { id: "antigravity", name: "Antigravity", role: "总控指挥官", accent: "#5cb8ff", avatar: "antigravity.webp", pos: "50% 10%", zoom: 1.28, cli_dispatch: false, bubbles: { working: "星轨调度全速运转中…", waiting: "等待你的下一步指示", review: "任务已完成，请验收！", stuck: "检测到阻塞，正在排查", error: "出现异常，需介入处理", idle: "主控在线 · 随时派单" } },
-  codex:       { id: "codex",       name: "Codex",       role: "极客架构师", accent: "#50c896", avatar: "codex.webp",       pos: "50% 8%",  zoom: 1.28, cli_dispatch: true,  bubbles: { working: "CLI 沙盒高速编码中…", waiting: "等你确认执行方案", review: "代码已交付，来验收！", stuck: "这一步有点卡住了…", error: "执行报错，看看日志", idle: "Codex 待命中 · 随时开干" } },
-  claude:      { id: "claude",      name: "Claude",      role: "严谨评审官", accent: "#e88c5a", avatar: "claude.webp",      pos: "50% 6%",  zoom: 1.24, cli_dispatch: true,  bubbles: { working: "深度架构推演与审查中…", waiting: "有几处细节想和你确认", review: "评审报告已就绪，请查阅", stuck: "上下文较复杂，正在梳理", error: "遇到限制，请查看反馈", idle: "Claude 待命 · 可随时评审" } },
-  deepseek:    { id: "deepseek",    name: "DSH",         role: "深蓝情报员", accent: "#8b92ff", avatar: "deepseek.webp",    pos: "50% 8%",  zoom: 1.26, cli_dispatch: true,  bubbles: { working: "全网情报检索与推理中…", waiting: "收到信件，待你确认", review: "情报已回传，请查收！", stuck: "数据拉取稍慢，再等等", error: "凭据或线路异常，需查看", idle: "DSH 在线 · 随时检索" } },
-  codebuddy:   { id: "codebuddy",   name: "CodeBuddy",   role: "敏捷协作搭档", accent: "#60a5fa", avatar: "codebuddy.jpg",  pos: "50% 11%", zoom: 1.34, cli_dispatch: true,  bubbles: { working: "敏捷协作，火速推进中！", waiting: "等你一声令下继续", review: "搞定啦，快来看看效果！", stuck: "这边稍微卡壳了，看一眼", error: "出了点小状况，已上报", idle: "CodeBuddy 就位 · 随时支援" } },
-  doubao:      { id: "doubao",      name: "豆包",        role: "只读观察员", accent: "#45c7d4", avatar: "doubao.jpg",       pos: "46% 12%", zoom: 1.22, cli_dispatch: false, bubbles: { working: "正在整理对话内容哦…", waiting: "等你回复中～", review: "聊完啦，来看看吧", stuck: "稍微停顿了一下", error: "桌面端状态异常", idle: "豆包常驻观察中（不走 MCP）" } },
+  antigravity: { id: "antigravity", name: "Antigravity", role: "总控指挥官", accent: "#5cb8ff", avatar: "antigravity.webp", pos: "50% 10%", zoom: 1.28, cli_dispatch: false, bubbles: { working: "星轨调度全速运转中…", thinking: "星轨调度推演中…", waiting: "等待你的下一步指示", review: "任务已完成，请验收！", stuck: "检测到阻塞，正在排查", error: "出现异常，需介入处理", idle: "主控在线 · 随时派单" } },
+  codex:       { id: "codex",       name: "Codex",       role: "极客架构师", accent: "#50c896", avatar: "codex.webp",       pos: "50% 8%",  zoom: 1.28, cli_dispatch: true,  bubbles: { working: "CLI 沙盒高速编码中…", thinking: "Codex 正在梳理方案…", waiting: "等你确认执行方案", review: "代码已交付，来验收！", stuck: "这一步有点卡住了…", error: "执行报错，看看日志", idle: "Codex 待命中 · 随时开干" } },
+  claude:      { id: "claude",      name: "Claude",      role: "严谨评审官", accent: "#e88c5a", avatar: "claude.webp",      pos: "50% 6%",  zoom: 1.24, cli_dispatch: true,  bubbles: { working: "深度架构推演与审查中…", thinking: "Claude 正在深度思考…", waiting: "有几处细节想和你确认", review: "评审报告已就绪，请查阅", stuck: "上下文较复杂，正在梳理", error: "遇到限制，请查看反馈", idle: "Claude 待命 · 可随时评审" } },
+  deepseek:    { id: "deepseek",    name: "DSH",         role: "深蓝情报员", accent: "#8b92ff", avatar: "deepseek.webp",    pos: "50% 8%",  zoom: 1.26, cli_dispatch: true,  bubbles: { working: "全网情报检索与推理中…", thinking: "DSH 正在检索与推理…", waiting: "收到信件，待你确认", review: "情报已回传，请查收！", stuck: "数据拉取稍慢，再等等", error: "凭据或线路异常，需查看", idle: "DSH 在线 · 随时检索" } },
+  codebuddy:   { id: "codebuddy",   name: "CodeBuddy",   role: "敏捷协作搭档", accent: "#60a5fa", avatar: "codebuddy.jpg",  pos: "50% 11%", zoom: 1.34, cli_dispatch: true,  bubbles: { working: "敏捷协作，火速推进中！", thinking: "CodeBuddy 正在思考…", waiting: "等你一声令下继续", review: "搞定啦，快来看看效果！", stuck: "这边稍微卡壳了，看一眼", error: "出了点小状况，已上报", idle: "CodeBuddy 就位 · 随时支援" } },
+  doubao:      { id: "doubao",      name: "豆包",        role: "只读观察员", accent: "#45c7d4", avatar: "doubao.jpg",       pos: "46% 12%", zoom: 1.22, cli_dispatch: false, bubbles: { working: "正在整理对话内容哦…", thinking: "豆包正在琢磨…", waiting: "等你回复中～", review: "聊完啦，来看看吧", stuck: "稍微停顿了一下", error: "桌面端状态异常", idle: "豆包常驻观察中（不走 MCP）" } },
 };
 const DEFAULT_STUDIO_ORDER = ["antigravity", "codex", "claude", "deepseek", "codebuddy", "doubao"];
 // 由 /api/agents/catalog 派生；内置 6 个只作首帧占位，
@@ -2986,6 +3007,7 @@ function applyAgentCatalog(cat) {
         // 自定义 Agent 没有专属台词时，用中性文案，避免套用其它角色的口吻
         bubbles: a.bubbles || {
           working: (a.label || a.id) + " 正在处理任务…",
+          thinking: (a.label || a.id) + " 正在思考…",
           waiting: "等待你的下一步指示",
           review: "任务已完成，请验收",
           stuck: "检测到阻塞，正在排查",
@@ -3094,7 +3116,7 @@ function renderStudioHtml(allAgents) {
     msgByClient.get(cid).push(s);
   });
 
-  const prio = { working: 6, review: 5, waiting: 4, stuck: 4, error: 3, idle: 2, offline: 1 };
+  const prio = { working: 6, thinking: 6, review: 5, waiting: 4, stuck: 4, error: 3, idle: 2, offline: 1 };
   const cardsHtml = STUDIO_ORDER.map((cid) => {
     const ch = avatarInfoOf(cid) || DEFAULT_AVATAR_ROSTER[cid];
     const b = brandOf(cid);
@@ -3108,9 +3130,10 @@ function renderStudioHtml(allAgents) {
 
     mrows.forEach((s) => {
       unread += Number(s.unread) || 0;
-      const st = s.status === "working" ? "working" : (s.status === "error" ? "error" : "idle");
+      const st = (s.status === "working" || s.status === "thinking") ? s.status
+        : (s.status === "error" ? "error" : "idle");
       if ((prio[st] || 0) > (prio[bestStatus] || 0)) bestStatus = st;
-      if (!liveTxt && s.title && st === "working") liveTxt = s.title;
+      if (!liveTxt && s.title && (st === "working" || st === "thinking")) liveTxt = s.title;
     });
     rows.forEach((g) => {
       const st = g.just_finished ? "review" : (g.status || "idle");
@@ -3191,7 +3214,7 @@ function renderAgents(a, opts) {
   const c = a.counts || {};
   const nw = c.working || 0, nrev = c.review || 0, nwt = c.waiting || 0;
   const nst = c.stuck || 0, nerr = (c.error || 0) + (c.lost || 0), nidle = c.idle || 0;
-  setText("nWorking", nw);
+  setText("nWorking", (c.working || 0) + (c.thinking || 0));
   setText("nReview", nrev);
   $("pillReview").style.display = nrev > 0 ? "" : "none";
   setText("nWaiting", nwt);
@@ -3309,7 +3332,7 @@ function buildOrbitModel() {
     if (s.unread > 0) n.unread += Number(s.unread) || 0;
     if (s.status !== "ended") {
       n.activeSessions += 1;
-      if (s.status === "working") n.working += 1;
+      if (s.status === "working" || s.status === "thinking") n.working += 1;
       else if (s.status === "waiting" || s.status === "stuck") n.waiting += 1;
       if (!n.lastTitle && s.title) n.lastTitle = s.title;
     }
@@ -3323,11 +3346,11 @@ function buildOrbitModel() {
     if (!n) return;
     if (msgSessionsSnap.length === 0) {
       n.activeSessions += 1;
-      if (a.status === "working") n.working += 1;
+      if (a.status === "working" || a.status === "thinking") n.working += 1;
       else if (a.status === "waiting" || a.status === "stuck") n.waiting += 1;
     } else if (!seenAgentClients.has(cid) && n.activeSessions === 0) {
       n.activeSessions = 1;
-      if (a.status === "working") n.working = 1;
+      if (a.status === "working" || a.status === "thinking") n.working = 1;
     }
     seenAgentClients.add(cid);
     if (!n.lastTitle && (a.title || a.name)) n.lastTitle = a.title || a.name;
@@ -4066,10 +4089,11 @@ const VoiceAgents = (() => {
     return COOP_CLIENTS.includes(norm(client));
   }
   function isWorking(st) {
-    return st === "working";
+    // thinking 同属"正在干活"：思考中也要让星轨/协作态亮起
+    return st === "working" || st === "thinking";
   }
   function isLive(st) {
-    return st === "working" || st === "waiting" || st === "stuck";
+    return st === "working" || st === "thinking" || st === "waiting" || st === "stuck";
   }
 
   /* ---- 协作态维护 ---- */
@@ -4286,10 +4310,11 @@ const VoiceAgents = (() => {
       const client = c.src;
       if (!isCoopClient(client)) continue;
 
-      if (c.st === "working") {
-        speak(client, "receive");                 // 开始执行 = 收到任务
+      if (c.st === "working" || c.st === "thinking") {
+        speak(client, "receive");                 // 开始干活（思考/执行）= 收到任务
       } else if (c.st === "idle" || c.st === "ended") {
-        if (p.st === "working" || p.st === "stuck" || p.st === "waiting") {
+        if (p.st === "working" || p.st === "thinking" ||
+            p.st === "stuck" || p.st === "waiting") {
           speak(client, "complete");              // 完成，进入待验收
         }
       } else if (c.st === "waiting") {

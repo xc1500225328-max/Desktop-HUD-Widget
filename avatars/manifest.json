@@ -6,7 +6,7 @@
     "antigravity": {
       "id": "antigravity",
       "name": "Antigravity",
-      "role": "总控指挥官",
+      "role": "舰长",
       "accent": "#5cb8ff",
       "avatar": "antigravity.webp",
       "pos": "50% 10%",
@@ -19,16 +19,17 @@
         "stuck": "检测到阻塞，正在排查",
         "error": "出现异常，需介入处理",
         "idle": "主控在线 · 随时派单"
-      }
+      },
+      "is_primary": true
     },
     "codex": {
       "id": "codex",
       "name": "Codex",
       "role": "极客架构师",
-      "accent": "#50c896",
-      "avatar": "portrait_codex.webp",
-      "pos": "50% 8%",
-      "zoom": 1.28,
+      "accent": "#a78bfa",
+      "avatar": "codex.webp",
+      "pos": "50% 6%",
+      "zoom": 1.2,
       "cli_dispatch": true,
       "bubbles": {
         "working": "CLI 沙盒高速编码中…",
@@ -37,7 +38,8 @@
         "stuck": "这一步有点卡住了…",
         "error": "执行报错，看看日志",
         "idle": "Codex 待命中 · 随时开干"
-      }
+      },
+      "is_primary": false
     },
     "claude": {
       "id": "claude",

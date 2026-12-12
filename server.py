@@ -907,6 +907,77 @@ def _open_zstd_lines(path, max_bytes=262144):
         return None
 
 
+def _zstd_tail_lines(path, tail_bytes=393216, head_lines=60):
+    """解压 zstd 会话并返回「开头若干行 + 尾部若干字节」的行。
+
+    为什么不能只读前 N 字节：DSH 的 session.v4.jsonl.zstd 是单一 zstd 帧
+    顺序写入，解压后会到十几 MB，而 zstd 的尾部并没有可随机访问的索引。
+    旧实现 `_open_zstd_lines(path, max_bytes)` 只解压了文件**开头**的字节，
+    等于只看到会话最初的事件——最新的 step/start、tool/call、assistant/message
+    全在文件末尾，于是状态判定永远拿不到实时信号，只能退化成按 mtime 猜。
+
+    这里改成：流式解压全部内容，但只保留头部 head_lines 行与末尾 tail_bytes
+    字节，内存与返回量都是常数级，不会因为会话变长而膨胀。
+    返回 (lines, ok)：ok=False 表示本次没能解压（让调用方退回旧逻辑）。
+    """
+    readers = []
+    try:
+        import compression.zstd as zstd_mod  # Python 3.14+
+        readers.append(("mod", zstd_mod))
+    except Exception:
+        pass
+    try:
+        import zstandard
+        readers.append(("pkg", zstandard))
+    except Exception:
+        pass
+
+    chunk = 1 << 20
+    for kind, mod in readers:
+        try:
+            head = []
+            tail = b""
+            leftover = b""
+            with open(path, "rb") as raw_f:
+                reader = mod.open(raw_f, "rb") if kind == "mod" else \
+                    mod.ZstdDecompressor().stream_reader(raw_f)
+                try:
+                    while True:
+                        buf = reader.read(chunk)
+                        if not buf:
+                            break
+                        if len(head) < head_lines:
+                            # 拼上上次的半行，按行切分后留下最后一段残行
+                            parts = (leftover + buf).split(b"\n")
+                            leftover = parts.pop() if parts else b""
+                            need = head_lines - len(head)
+                            for ln in parts[:need]:
+                                if ln.strip():
+                                    head.append(ln)
+                        # 尾部缓冲：只在超过阈值时才裁剪，避免每块都整体拷贝
+                        tail = tail + buf
+                        if len(tail) > tail_bytes * 2:
+                            tail = tail[-tail_bytes:]
+                finally:
+                    try:
+                        reader.close()
+                    except Exception:
+                        pass
+            if len(tail) > tail_bytes:
+                tail = tail[-tail_bytes:]
+            body = [ln for ln in tail.split(b"\n") if ln.strip()]
+            # 头部与尾部可能重叠（小文件），按内容去重保持顺序
+            merged = list(head)
+            seen = set(head)
+            for ln in body:
+                if ln not in seen:
+                    merged.append(ln)
+            return merged, True
+        except Exception:
+            continue
+    return None, False
+
+
 # ============================================================
 # 硬件采集
 # ============================================================
@@ -2290,7 +2361,7 @@ def bus_bytes(bus, limit=MSG_SNAPSHOT_LIMIT):
 # Agent 采集（支持多客户端 + 全量解析缓存）
 # ============================================================
 
-STATUS_ORDER = ["working", "waiting", "stuck", "error", "lost", "idle", "ended"]
+STATUS_ORDER = ["working", "thinking", "waiting", "stuck", "error", "lost", "idle", "ended"]
 
 # _jsonl_stats() 单次扫描的字节上限（约 8 MB）。超过只扫尾部。
 JSONL_SCAN_MAX_BYTES = 8 * 1024 * 1024
@@ -3164,6 +3235,15 @@ class AgentCollector:
             last_ts = st.st_mtime
             waiting = False
             in_progress = False
+            # 思考 vs 执行：DSH 的 step 生命周期是
+            #   step/start -> (思考) -> assistant/message -> tool/call -> tool/result -> step/end
+            # 从 step/start 到第一条 tool/call 之间算"思考中"，之后算"执行中"。
+            # thinking=True 且 in_progress=True 时前端显示「思考中」。
+            thinking = False
+            had_tool_in_step = False
+            settled = False
+            # 仍在运行的后台任务 id 集合（job/registered 未配对的 job/settled）
+            live_jobs = set()
 
             raw_lines = None
             lname = log_file.name.lower()
@@ -3177,7 +3257,11 @@ class AgentCollector:
                 except Exception:
                     raw_lines = None
             elif lname.endswith((".jsonl.zstd", ".jsonl.zst")):
-                raw_lines = _open_zstd_lines(log_file, max_bytes=262144)
+                # 取"头部少量行 + 尾部大块"，确保能看到最新的 step/tool 事件；
+                # 旧实现只解压开头 256KB，等于永远停在会话最初的状态。
+                raw_lines, _ok = _zstd_tail_lines(log_file)
+                if not raw_lines:
+                    raw_lines = _open_zstd_lines(log_file, max_bytes=262144)
 
             if raw_lines:
                 lines_count = len(raw_lines)
@@ -3195,12 +3279,49 @@ class AgentCollector:
                         cwd = cwd or str(obj.get("cwd") or "")
                     elif kind == "session/title" and data.get("title"):
                         title = clean_text(data.get("title"))
+                    elif kind == "step/start":
+                        # 新一轮 step 开始：进入"思考中"
+                        in_progress = True
+                        thinking = True
+                        had_tool_in_step = False
+                        settled = False
+                    elif kind == "step/end":
+                        # 本轮 step 结束：真正回到待命
+                        in_progress = False
+                        thinking = False
+                        had_tool_in_step = False
+                        settled = True
                     elif kind in ("tool-call-chunks", "tool/call"):
                         tool_calls += 1
                         tname = str(data.get("name") or data.get("toolName") or "")
                         if tname:
                             last_action = _friendly_tools([tname]) or ("调用 " + tname)
                         in_progress = True
+                        thinking = False          # 开始用工具，"思考"转入"执行"
+                        had_tool_in_step = True
+                        settled = False
+                    elif kind == "job/registered":
+                        # 后台任务提交（pwsh 长命令、get_video_generation_task 轮询等）。
+                        # 任务跑完才写 job/settled，这期间日志完全静止——
+                        # 正是"长时间跑工具"导致 age 爆涨被误判卡住的原因。
+                        job_id = str(data.get("jobId") or "")
+                        if job_id:
+                            live_jobs.add(job_id)
+                        in_progress = True
+                        thinking = False
+                        settled = False
+                    elif kind == "job/settled":
+                        job_id = str(data.get("jobId") or "")
+                        if job_id:
+                            live_jobs.discard(job_id)
+                        # 任务收尾不代表这一轮结束：后面通常还有 tool/result 与 step/end，
+                        # 由它们决定 in_progress，这里只清"长任务"标记。
+                    elif kind == "turn/start":
+                        # 新一轮对话开始（用户消息进入 agent 循环）
+                        in_progress = True
+                        thinking = True
+                        had_tool_in_step = False
+                        settled = False
                     elif kind == "user/message":
                         cand = clean_text(data.get("text") or data.get("content") or "")
                         if cand:
@@ -3208,11 +3329,24 @@ class AgentCollector:
                                 title = cand
                             last_action = "新请求：" + cand[:38]
                         in_progress = True
-                    elif kind in ("assistant/message", "turn/done", "session/idle"):
-                        in_progress = False
+                        thinking = True           # 收到请求，接着就要思考
+                        had_tool_in_step = False
+                        settled = False
+                    elif kind == "assistant/message":
+                        # 只是一段模型输出，不代表这一轮结束——
+                        # 之后通常紧跟 tool/call 或 step/end，所以这里不落 in_progress。
                         cand = clean_text(data.get("text") or data.get("content") or "", 44)
                         if cand:
                             last_action = cand
+                        if in_progress and not had_tool_in_step:
+                            thinking = True
+                    elif kind in ("turn/done", "turn/end", "session/idle"):
+                        # turn/end 是真实日志里的一轮结束标记（比 turn/done 常见），
+                        # 出现在用户消息处理完毕、agent 交回控制权时。
+                        in_progress = False
+                        thinking = False
+                        had_tool_in_step = False
+                        settled = True
 
             ws_label = Path(cwd).name if cwd else self._dsh_workspace_name(ws_dir.name)
             return {
@@ -3231,6 +3365,11 @@ class AgentCollector:
                 "_waiting": waiting,
                 "_error": False,
                 "_in_progress": in_progress,
+                "_thinking": bool(thinking and in_progress),
+                "_settled": bool(settled and not in_progress),
+                # 有未收尾的后台任务：说明在等长任务（不是卡死），
+                # 状态判定要放宽 working 的 120 秒上限。
+                "_long_task": bool(live_jobs and in_progress),
                 "_had_tool": bool(tool_calls),
             }
 
@@ -3569,13 +3708,33 @@ class AgentCollector:
         # 仅当最后一条事件明确处于“执行中/等待工具返回”时，超时未更新才判为“卡住”；
         # 已经正常回复完毕并等待用户下一句的会话判为“待命(idle)”，不再误报卡住！
         if a.get("_in_progress"):
+            # 两类"慢但正常"要放宽 working 的 120 秒上限，否则会误报卡住：
+            #   _thinking  —— 模型推理 2~10 分钟很正常
+            #   _long_task —— 后台任务（job/registered 未 settled）还在跑，
+            #                 日志期间完全静止，age 必然暴涨
+            # 放宽只覆盖 working 区间；一旦超过 stuck 上限，仍是"卡住"。
+            long_task = bool(a.get("_long_task"))
+            if long_task:
+                # 长任务在 stuck 上限内一律算"运行中"（它在推进，只是没新日志）；
+                # 超过上限仍报"卡住"，避免任务真的挂了却一直显示正常。
+                if age < stuck:
+                    return "working"
+                return "stuck" if age < ended else "ended"
             if age < work:
-                return "working"
+                return "thinking" if a.get("_thinking") else "working"
+            # 思考中：超过 working 但未到 stuck，仍算在想（别报卡住）
+            if a.get("_thinking") and age < stuck:
+                return "thinking"
             if age < stuck:
                 return "stuck"
             if age < ended:
                 return "idle"
             return "ended"
+        # _settled：采集器明确读到了收尾事件（DSH 的 step/end、turn/end）。
+        # 这种情况已经是"答完了在等你"，不该再套下面的 15 秒"刚写完=运行中"兜底，
+        # 否则每轮结束都会虚报十几秒运行中。未设该标记的采集源保持原行为。
+        if a.get("_settled"):
+            return "idle" if age < ended else "ended"
         if age < 15:
             return "working"
         if age < ended:
@@ -5214,7 +5373,7 @@ def apply_agent_defs(payload):
 # 立绘（avatars）与语音（sounds）—— 契约 §5
 # ============================================================
 
-AVATAR_BUBBLE_KEYS = ("working", "waiting", "review", "stuck", "error", "idle")
+AVATAR_BUBBLE_KEYS = ("working", "thinking", "waiting", "review", "stuck", "error", "idle")
 _AVATAR_EDITABLE = ("name", "role", "accent", "pos", "zoom", "cli_dispatch",
                     "is_primary", "bubbles")
 

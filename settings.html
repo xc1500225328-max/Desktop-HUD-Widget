@@ -1103,12 +1103,13 @@ const BRAND = {
   qwen: { color: "#7c8cff", icon: "qwen.png" },
 };
 const BUBBLE_KEYS = [
-  { k: "working", label: "working · 工作中" },
-  { k: "waiting", label: "waiting · 等待确认" },
-  { k: "review",  label: "review · 待验收" },
-  { k: "stuck",   label: "stuck · 疑似卡住" },
-  { k: "error",   label: "error · 异常" },
-  { k: "idle",    label: "idle · 待命" },
+  { k: "working",  label: "working · 工作中" },
+  { k: "thinking", label: "thinking · 思考中" },
+  { k: "waiting",  label: "waiting · 等待确认" },
+  { k: "review",   label: "review · 待验收" },
+  { k: "stuck",    label: "stuck · 疑似卡住" },
+  { k: "error",    label: "error · 异常" },
+  { k: "idle",     label: "idle · 待命" },
 ];
 function agentIconHtml(a) {
   const b = BRAND[a.id] || {};
