@@ -1397,12 +1397,38 @@ function bindAgents() {
     if (!file) return;
     const row = ev.target.closest(".ag-row");
     const id = row.dataset.id;
-    if (file.size > 4 * 1024 * 1024) { toast("图片超过 4 MB", true); ev.target.value = ""; return; }
+    if (file.size > 12 * 1024 * 1024) { toast("原图超过 12 MB，请先换一张更小的", true); ev.target.value = ""; return; }
     const ext = (file.name.split(".").pop() || "").toLowerCase();
     if (["png", "jpg", "jpeg", "webp"].indexOf(ext) < 0) { toast("只支持 png / jpg / webp", true); ev.target.value = ""; return; }
+
+    // 文件名统一成 <agentId>.<压缩后的扩展名>，既避开中文名被过滤，
+    // 也保证同名覆盖时浏览器就近取新图（配合 ?v= 缓存戳）
+    const baseName = id;
+
+    let uploadBlob = file;
     let fname = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(fname)) fname = id + "." + ext;
-    const b64 = await readB64(file);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(fname)) fname = baseName + "." + ext;
+
+    const nm0 = row.querySelector('[data-role="avName"]');
+    if (nm0) nm0.textContent = "压缩中…";
+
+    const packed = await compressAvatar(file, baseName);
+    if (packed) {
+      uploadBlob = packed.blob;
+      fname = packed.name;
+      const savedKb = Math.round(packed.savedBytes / 1024);
+      toast("已压缩 " + packed.origW + "×" + packed.origH + " → " +
+            packed.w + "×" + packed.h + "，省 " + savedKb + " KB", false);
+    }
+
+    if (uploadBlob.size > 4 * 1024 * 1024) {
+      toast("压缩后仍有 " + (uploadBlob.size / 1048576).toFixed(1) + " MB，超过 4 MB 上限", true);
+      ev.target.value = "";
+      if (nm0) nm0.textContent = "未设置";
+      return;
+    }
+
+    const b64 = await readB64(uploadBlob);
     const r = await save("/api/avatars/upload", { id: id, filename: fname, data_b64: b64 });
     ev.target.value = "";
     if (r.ok) {
@@ -1479,6 +1505,90 @@ async function reloadCatalog() {
 async function reloadManifest() {
   try { APP.data.manifest = await apiGet("/avatars/manifest.json"); } catch (_) {}
 }
+/* 立绘压缩：立绘在墙上最大也就几百 px，原图往往 1000+ px、
+   几百 KB，直接上传既慢又容易撞 body 上限。这里统一缩到最长边
+   不超过 AVATAR_MAX_EDGE，再输出 WEBP（浏览器不支持时退回 JPEG）。
+   纯 Canvas 实现，不引入任何依赖。 */
+const AVATAR_MAX_EDGE = 1280;   // 最长边上限
+const AVATAR_QUALITY = 0.86;    // WEBP/JPEG 质量
+const AVATAR_TARGET_BYTES = 700 * 1024;  // 压缩后仍超此值则再降一档
+
+function loadImageFromBlob(blob) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("图片解码失败")); };
+    img.src = url;
+  });
+}
+
+function canvasToBlob(cv, type, q) {
+  return new Promise((res) => {
+    if (cv.toBlob) cv.toBlob((b) => res(b), type, q);
+    else res(null);
+  });
+}
+
+/* 返回 { blob, ext, name, w, h, savedBytes, origW, origH }
+   失败时返回 null，调用方退回原文件。 */
+async function compressAvatar(file, baseName) {
+  let img;
+  try { img = await loadImageFromBlob(file); } catch (_) { return null; }
+  const ow = img.naturalWidth || img.width;
+  const oh = img.naturalHeight || img.height;
+  if (!ow || !oh) return null;
+
+  const scale = Math.min(1, AVATAR_MAX_EDGE / Math.max(ow, oh));
+  let tw = Math.max(1, Math.round(ow * scale));
+  let th = Math.max(1, Math.round(oh * scale));
+
+  const cv = document.createElement("canvas");
+  const ctx = cv.getContext("2d");
+  if (!ctx) return null;
+
+  // WEBP 探针：老浏览器可能不会写 WEBP，此时退回 JPEG。
+  // 用 2x2 而不是 1x1 —— 部分实现在 1x1 下 toDataURL 会退化成 PNG 前缀，
+  // 导致误判成"不支持 WEBP"。
+  const probe = document.createElement("canvas");
+  probe.width = probe.height = 2;
+  const pctx = probe.getContext("2d");
+  if (pctx) { pctx.fillStyle = "#123456"; pctx.fillRect(0, 0, 2, 2); }
+  const probeOk = !!(probe.toDataURL && probe.toDataURL("image/webp").indexOf("data:image/webp") === 0);
+  const type = probeOk ? "image/webp" : "image/jpeg";
+  const ext = probeOk ? "webp" : "jpg";
+
+  let blob = null;
+  let q = AVATAR_QUALITY;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    cv.width = tw; cv.height = th;
+    // JPEG 没有透明通道，先铺一层深色底，避免透明区域变黑边
+    if (!probeOk) { ctx.fillStyle = "#151b24"; ctx.fillRect(0, 0, tw, th); }
+    else ctx.clearRect(0, 0, tw, th);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, tw, th);
+    blob = await canvasToBlob(cv, type, q);
+    if (!blob) return null;
+    if (blob.size <= AVATAR_TARGET_BYTES) break;
+    // 太大：先降质量，仍然大就再缩边
+    if (q > 0.6) { q -= 0.12; }
+    else if (Math.max(tw, th) > 700) { tw = Math.round(tw * 0.85); th = Math.round(th * 0.85); }
+    else break;
+  }
+
+  if (!blob || blob.size >= file.size) {
+    // 压不小就保留原图（小图常见）
+    return null;
+  }
+  return {
+    blob: blob, ext: ext,
+    name: baseName + "." + ext,
+    w: tw, h: th, origW: ow, origH: oh,
+    savedBytes: file.size - blob.size,
+  };
+}
+
 function readB64(file) {
   return new Promise((res, rej) => {
     const fr = new FileReader();

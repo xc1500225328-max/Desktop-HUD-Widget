@@ -102,6 +102,12 @@ IDLE_INTERVALS = {"hw": 3.0, "agent": 15.0, "proc": 20.0}
 
 # 上传类接口的统一约束（见 docs/settings-api.md §5）
 UPLOAD_MAX_BYTES = 4 * 1024 * 1024
+# base64 约为原始字节的 4/3，再加 JSON 包装与文件名等字段的余量。
+# 上传接口必须用这个上限读 body，否则一张正常立绘（>100 KB）就会被
+# 默认的 128 KB 上限挡下，表现为浏览器端 Failed to fetch。
+UPLOAD_BODY_MAX_BYTES = (UPLOAD_MAX_BYTES * 4) // 3 + 512 * 1024
+# 带图片/音频 base64 的接口，读 body 时用上面的放宽上限
+UPLOAD_PATHS = ("/api/avatars/upload", "/api/sounds/upload")
 AVATARS_MAX_TOTAL_BYTES = 200 * 1024 * 1024
 AVATAR_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 AVATAR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -5652,8 +5658,24 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or length > max_len:
+        if length <= 0:
             return None, ("body 大小不合法", 400)
+        if length > max_len:
+            # 超限时也要把 body 读完再回错误。直接返回会让客户端在
+            # 上传中途收到 RST，浏览器只看到 Failed to fetch，
+            # 反而拿不到这条可读的提示。读不完就作罢，不能让一个
+            # 超大请求把连接吊住。
+            try:
+                remaining = min(length, max_len + 8 * 1024 * 1024)
+                while remaining > 0:
+                    step = self.rfile.read(min(65536, remaining))
+                    if not step:
+                        break
+                    remaining -= len(step)
+            except Exception:
+                pass
+            return None, ("请求体 %.1f MB，超过 %d KB 上限（大图请先压缩）"
+                          % (length / 1048576, max_len // 1024), 413)
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8", "ignore"))
         except Exception:
@@ -5889,7 +5911,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        payload, err = self._read_json_body()
+        # 上传接口带 base64 图片，body 会远超普通配置补丁，单独放宽上限
+        if path in UPLOAD_PATHS:
+            payload, err = self._read_json_body(max_len=UPLOAD_BODY_MAX_BYTES)
+        else:
+            payload, err = self._read_json_body()
         if err:
             return self._json({"error": err[0]}, err[1])
 
