@@ -249,8 +249,14 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .vcell .vc-cnt.empty{color:var(--faint)}
 .vcell select{width:100%;font-size:10.5px;padding:3px 5px}
 .vcell .vc-act{display:flex;gap:4px;flex-wrap:wrap}
+/* 上传控件：把 input[type=file] 铺满整个按钮并置于其上层，
+   让点击落到 input 自身。<label> 包 <button> 的写法在规范上无效 ——
+   button 属于交互内容，点它不会代理到 label 关联的控件，
+   表现为「点按钮没反应」，所以这里不能靠 label 的隐式关联。 */
 .uploader{position:relative;overflow:hidden;display:inline-block}
-.uploader input[type=file]{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+.uploader input[type=file]{position:absolute;inset:0;width:100%;height:100%;
+  opacity:0;cursor:pointer;font-size:0}
+.uploader:focus-within>button{outline:2px solid var(--blue);outline-offset:1px}
 
 /* 运行时只读表 */
 .rt-table{width:100%;border-collapse:collapse;font-size:11.5px}
