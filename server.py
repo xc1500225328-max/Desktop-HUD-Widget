@@ -5302,6 +5302,55 @@ def apply_avatar_manifest(payload):
     return {"ok": True, "character": dict(char)}, 200
 
 
+def _new_character_entry(aid):
+    """为一个还没有 manifest 条目的 Agent 造默认角色条目。
+
+    内置与自定义 Agent 都适用：取内置品牌提示 / 自定义定义里的
+    label 与 color，缺失时退回 id 与默认蓝。气泡文案留空，
+    由前端用 neutral 兜底。
+    """
+    label = aid
+    color = "#7cc4fa"
+    short = aid[:8]
+
+    try:
+        from agent_bus import CLIENT_SPECS as _SPECS
+        spec = _SPECS.get(aid)
+        if isinstance(spec, dict):
+            label = str(spec.get("label") or aid)
+            short = str(spec.get("short") or aid)[:8]
+            hint = _AGENT_BRAND_HINTS.get(aid)
+            if isinstance(hint, (tuple, list)) and len(hint) >= 2 and hint[1]:
+                color = str(hint[1])
+    except Exception:
+        pass
+
+    # 自定义 Agent 用用户填的 label / color
+    try:
+        store = Handler.ui_state
+        if store is not None:
+            for a in store.custom_agents():
+                if a.get("id") == aid:
+                    label = str(a.get("label") or label)
+                    short = str(a.get("short") or short)[:8]
+                    color = str(a.get("color") or color)
+                    break
+    except Exception:
+        pass
+
+    return {
+        "id": aid,
+        "name": label,
+        "role": "",
+        "accent": color,
+        "avatar": "",
+        "pos": "50% 10%",
+        "zoom": 1.25,
+        "cli_dispatch": False,
+        "bubbles": {k: "" for k in AVATAR_BUBBLE_KEYS},
+    }
+
+
 def apply_avatar_upload(payload):
     """POST /api/avatars/upload：base64 JSON 上传（不引入 multipart）。"""
     aid = str(payload.get("id") or "").strip()
@@ -5351,15 +5400,11 @@ def apply_avatar_upload(payload):
     chars = manifest.setdefault("characters", {})
     ch = chars.get(aid) if isinstance(chars.get(aid), dict) else None
     if ch is None:
-        if _is_custom_agent_id(aid):
-            ch = {
-                "id": aid, "name": aid, "role": "", "accent": "#7cc4fa",
-                "avatar": "", "pos": "50% 10%", "zoom": 1.25,
-                "cli_dispatch": False,
-                "bubbles": {k: "" for k in AVATAR_BUBBLE_KEYS},
-            }
-        else:
-            ch = None
+        # 条目缺失时按该 Agent 的默认设定新建一条。
+        # 内置 Agent 同样要建 —— 早期只有自定义 Agent 才建，导致 12 个内置项
+        # （cursor / trae / qoder / pi / copilot 等）上传后文件写进了 avatars/
+        # 但 manifest 从不更新，界面读不到，表现为「上传没反应」。
+        ch = _new_character_entry(aid)
     if ch is not None:
         ch["avatar"] = fname
         chars[aid] = ch
