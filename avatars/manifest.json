@@ -26,7 +26,7 @@
       "name": "Codex",
       "role": "极客架构师",
       "accent": "#50c896",
-      "avatar": "codex.webp",
+      "avatar": "portrait_codex.webp",
       "pos": "50% 8%",
       "zoom": 1.28,
       "cli_dispatch": true,
@@ -44,7 +44,7 @@
       "name": "Claude",
       "role": "严谨评审官",
       "accent": "#e88c5a",
-      "avatar": "claude.webp",
+      "avatar": "portrait_claude.webp",
       "pos": "50% 6%",
       "zoom": 1.24,
       "cli_dispatch": true,
@@ -62,7 +62,7 @@
       "name": "DSH",
       "role": "深蓝情报员",
       "accent": "#8b92ff",
-      "avatar": "deepseek.webp",
+      "avatar": "portrait_deepseek.webp",
       "pos": "50% 8%",
       "zoom": 1.26,
       "cli_dispatch": true,
@@ -98,7 +98,7 @@
       "name": "豆包",
       "role": "轻量观察员",
       "accent": "#45c7d4",
-      "avatar": "doubao.jpg",
+      "avatar": "portrait_doubao.webp",
       "pos": "46% 12%",
       "zoom": 1.22,
       "cli_dispatch": false,
@@ -109,6 +109,96 @@
         "stuck": "稍微停顿了一下",
         "error": "桌面端状态异常",
         "idle": "豆包常驻观察中～"
+      }
+    },
+    "kimi": {
+      "id": "kimi",
+      "name": "Kimi",
+      "role": "长文速读员",
+      "accent": "#8f7cf5",
+      "avatar": "portrait_kimi.webp",
+      "pos": "50% 8%",
+      "zoom": 1.26,
+      "cli_dispatch": false,
+      "bubbles": {
+        "working": "Kimi 正在处理任务…",
+        "waiting": "等待你的下一步指示",
+        "review": "任务已完成，请验收",
+        "stuck": "检测到阻塞，正在排查",
+        "error": "出现异常，需介入处理",
+        "idle": "Kimi 待命 · 可随时派单"
+      }
+    },
+    "qwen": {
+      "id": "qwen",
+      "name": "Qwen",
+      "role": "通用编码助手",
+      "accent": "#5a9cf8",
+      "avatar": "portrait_qwen.webp",
+      "pos": "50% 8%",
+      "zoom": 1.26,
+      "cli_dispatch": false,
+      "bubbles": {
+        "working": "Qwen 正在处理任务…",
+        "waiting": "等待你的下一步指示",
+        "review": "任务已完成，请验收",
+        "stuck": "检测到阻塞，正在排查",
+        "error": "出现异常，需介入处理",
+        "idle": "Qwen 待命 · 可随时派单"
+      }
+    },
+    "zcode": {
+      "id": "zcode",
+      "name": "ZCode",
+      "role": "轻量脚本手",
+      "accent": "#6bd39a",
+      "avatar": "portrait_zcode.webp",
+      "pos": "50% 8%",
+      "zoom": 1.26,
+      "cli_dispatch": false,
+      "bubbles": {
+        "working": "ZCode 正在处理任务…",
+        "waiting": "等待你的下一步指示",
+        "review": "任务已完成，请验收",
+        "stuck": "检测到阻塞，正在排查",
+        "error": "出现异常，需介入处理",
+        "idle": "ZCode 待命 · 可随时派单"
+      }
+    },
+    "opencode": {
+      "id": "opencode",
+      "name": "OpenCode",
+      "role": "开源编码代理",
+      "accent": "#f2b45a",
+      "avatar": "portrait_opencode.webp",
+      "pos": "50% 8%",
+      "zoom": 1.26,
+      "cli_dispatch": false,
+      "bubbles": {
+        "working": "OpenCode 正在处理任务…",
+        "waiting": "等待你的下一步指示",
+        "review": "任务已完成，请验收",
+        "stuck": "检测到阻塞，正在排查",
+        "error": "出现异常，需介入处理",
+        "idle": "OpenCode 待命 · 可随时派单"
+      }
+    },
+    "workbuddy": {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "role": "桌面办公助手",
+      "accent": "#4fc3d9",
+      "avatar": "portrait_workbuddy.webp",
+      "pos": "50% 8%",
+      "zoom": 1.26,
+      "cli_dispatch": false,
+      "bubbles": {
+        "working": "WorkBuddy 正在处理任务…",
+        "waiting": "等待你的下一步指示",
+        "review": "任务已完成，请验收",
+        "stuck": "检测到阻塞，正在排查",
+        "error": "出现异常，需介入处理",
+        "idle": "WorkBuddy 待命 · 可随时派单"
       }
     }
   }
