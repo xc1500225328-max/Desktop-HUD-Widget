@@ -75,6 +75,10 @@ html,body{
 
 .main{flex:1;min-width:0;overflow:auto;padding:14px 18px 22px}
 .sec-head{margin:0 0 12px}
+.mode-tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;
+  font-size:10.5px;font-weight:600;vertical-align:1px;white-space:nowrap}
+.mode-tag.imm{color:#7ce0c0;background:rgba(82,199,168,.13);border:1px solid rgba(82,199,168,.3)}
+.mode-tag.save{color:#f2c78a;background:rgba(242,166,68,.12);border:1px solid rgba(242,166,68,.3)}
 .sec-title{font-size:15px;font-weight:650;margin:0 0 3px}
 .sec-sub{font-size:11.5px;color:var(--dim);line-height:1.45}
 
@@ -323,7 +327,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <span class="tb-icon">⚙</span>
     <div>
       <div class="tb-title">桌面仪表 · 设置中心</div>
-      <div class="tb-sub">九分区统一配置 · 改动即时预览 · 保存后原子落盘</div>
+      <div class="tb-sub">九分区统一配置 · 改动即时预览 · 即时类分区无需保存，其余分区保存后原子落盘</div>
     </div>
     <div class="tb-actions">
       <button class="tb-btn" id="btnReload" type="button">重新载入</button>
@@ -349,8 +353,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <button class="btn" id="btnResetSec" type="button">重置本页</button>
       <button class="btn primary" id="btnSave" type="button">保存</button>
     </div>
-  </div>
-</div>
+  </div></div>
 
 <div class="toast" id="toast"></div>
 
@@ -563,6 +566,7 @@ function markDirtyWhole(sec, label) {
 function renderFoot() {
   const sec = APP.sec;
   const dirty = !!APP.dirty[sec];
+  const immediate = IMMEDIATE.has(sec);
   const el = $("footState");
   el.classList.toggle("dirty", dirty);
   const leaves = dirty ? countLeaves(APP.pend[sec] || {}) : 0;
@@ -570,8 +574,12 @@ function renderFoot() {
   const n = leaves + whole;
   $("footText").textContent = dirty
     ? ("未保存 · " + n + " 项改动" + (whole && !leaves ? "（" + (APP.dirtyLabels[sec] || "布局") + "）" : ""))
-    : (IMMEDIATE.has(sec) ? "本分区改动即时生效" : "就绪");
-  $("btnSave").disabled = !dirty;
+    : (immediate ? "本分区改动即时生效，无需保存" : "就绪");
+  const save = $("btnSave");
+  // 即时生效的分区没有批量保存这回事，直接隐藏，避免"点了没反应"的错觉；
+  // 需要保存的分区在没有改动时置灰。
+  save.hidden = immediate;
+  save.disabled = immediate || !dirty;
 }
 /* 这些分区的改动直接发出去，不需要批量保存 */
 const IMMEDIATE = new Set(["appearance", "window", "voice", "weather"]);
@@ -608,7 +616,10 @@ function switchSec(id) {
     b.classList.toggle("active", b.dataset.sec === s.id);
   });
   $("secTitle").textContent = s.title;
-  $("secSub").textContent = s.sub;
+  $("secSub").innerHTML = esc(s.sub) +
+    (IMMEDIATE.has(s.id)
+      ? ' <span class="mode-tag imm">改动即时生效</span>'
+      : ' <span class="mode-tag save">改动需点下方保存</span>');
   renderFoot();
   const host = $("secBody");
   if (!APP.loaded[s.id]) {
@@ -2439,6 +2450,8 @@ function boot() {
   document.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
+      // 即时生效的分区没有待保存内容，给一句明确提示而不是操作隐藏按钮
+      if (IMMEDIATE.has(APP.sec)) { toast("本分区改动即时生效，无需保存", false); return; }
       $("btnSave").click();
     }
     if (ev.key === "Escape" && IN_HOST) postHost({ type: "close" });
