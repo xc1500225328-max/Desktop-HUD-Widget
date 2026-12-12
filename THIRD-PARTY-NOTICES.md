@@ -59,9 +59,34 @@
 |---|---|---|
 | `icons/` 下 AI 客户端图标 | MIT | [LobeHub Lobe Icons](https://github.com/lobehub/lobe-icons)，副本见 [`icons/LobeIcons-LICENSE.txt`](icons/LobeIcons-LICENSE.txt) |
 | `avatars/` 下客户端头像 | 各自商标归原厂所有 | 仅作客户端识别用途 |
+| `avatars/` 下角色立绘（`claude.webp`、`codex.webp`、`deepseek.webp`、`doubao.jpg`、`kimi.webp`、`qwen.webp`、`portrait_*.webp` 等） | **非 MIT，版权归原作者** | [蓝色大肥鱼](https://xn--pssy23gqgbz2d718b.com/characters)，详见下方专节 |
 | `sounds/` 下提示语音频 | 随本项目 MIT | — |
 
 > 各 AI 客户端（Claude、Codex、DeepSeek、豆包、Kimi、Qwen 等）的图标与名称是其各自所有者的商标，本项目仅将其用于标识对应客户端，不表示任何隶属或背书关系。
+
+### 角色立绘（`avatars/` 下各角色图）
+
+**这一类文件不在本项目 MIT 许可范围内。** 本项目顶层 `LICENSE`（MIT）仅覆盖代码；图片著作权始终归原作者所有，不因收录或再分发而改变。
+
+受影响的文件包括但不限于：`portrait_claude.webp`、`portrait_codex.webp`、`portrait_deepseek.webp`、`portrait_doubao.webp`、`portrait_kimi.webp`、`portrait_qwen.webp`、`portrait_zcode.webp`、`portrait_opencode.webp`、`portrait_workbuddy.webp`，以及更早收录的 `claude.webp`、`codex.webp`、`deepseek.webp`、`doubao.jpg`、`kimi.webp`、`qwen.webp`（部分经裁边与重新编码，与原始文件哈希不同但为同一作品）。
+
+**来源**：[蓝色大肥鱼](https://xn--pssy23gqgbz2d718b.com/characters)（`xn--pssy23gqgbz2d718b.com`）—— 一个**非官方**同人整理项目，与 DeepSeek 及各 AI 产品厂商无任何官方关联。角色原案设计署名 **上善无形**、二次设计 **ZipZipPipe**。
+
+**授权状态**：均属该站标注的「授权状态不明」。该站明确声明：
+
+> 图片版权归原作者所有。可下载不代表可以任意转载、改编或商用，请以每张作品详情页的来源与授权为准；授权不明时，先联系权利人取得许可。
+
+> 投稿或被收录的表情包不会因为进了本站仓库就自动获得 MIT 授权——图片的著作权始终归原作者所有。
+
+**因此**：本仓库收录这些图片**仅为个人自用的桌面主题素材**，不主张任何权利，不授予任何再分发许可，也**不得商用**。
+
+**如你是原作者**，需要补署名、修改来源或要求下架：请用该站的[署名与删除申请](https://github.com/lmy414/ai-girl-stickers/issues/new?template=takedown-request.yml)表单，或直接在本仓库开 Issue，我会立即移除对应文件。
+
+**想自行取得授权**：打开对应角色页，通过原作者公开主页或原始发布页联系，说明作品链接、用途及是否商用。该站无法代未知权利人授权。
+
+**本仓库不含的立绘**：`antigravity`、`codebuddy`、`cursor`、`trae`、`custom` 等无同名角色的条目使用早期原图或首字母徽标，未取自上述站点。
+
+> 附：`tools/fetch-portraits.ps1` 仅是一个便捷下载脚本，运行它即表示你已知悉并同意自行承担上述授权风险。
 
 ---
 

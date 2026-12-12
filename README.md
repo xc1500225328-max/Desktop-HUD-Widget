@@ -242,7 +242,9 @@ Hero 右侧 **⚙**（或宿主托盘菜单 →「设置…」）打开，九个
 >
 > 「看板显示」决定一个 Agent 会不会出现在中控墙的角色墙上——装了但平时不用的客户端关掉即可，墙上就不会留一张空卡。该开关**即时生效**，不走保存流程。
 >
-> 角色立绘来自[蓝色大肥鱼](https://xn--pssy23gqgbz2d718b.com/characters) AI 娘同人整理项目，只按**精确同名**映射（claude / codex / deepseek / doubao / kimi / qwen / zcode / opencode / workbuddy），作品版权归原作者；其余 Agent 显示首字母徽标。要换图直接替换 `avatars/` 下的同名文件即可。
+> 角色立绘来自[蓝色大肥鱼](https://xn--pssy23gqgbz2d718b.com/characters) AI 娘同人整理项目，只按**精确同名**映射（claude / codex / deepseek / doubao / kimi / qwen / zcode / opencode / workbuddy）；其余 Agent 显示首字母徽标。要换图直接替换 `avatars/` 下的同名文件即可。
+>
+> ⚠️ **这些立绘不属于 MIT 许可范围**，著作权归原作者所有。本项目收录仅为个人自用桌面主题，不主张权利、不授予再分发许可、不得商用。来源、署名与下架联系方式见 [THIRD-PARTY-NOTICES.md §3](THIRD-PARTY-NOTICES.md)。
 
 ### 性能档
 
@@ -282,7 +284,7 @@ Hero 右侧 **⚙**（或宿主托盘菜单 →「设置…」）打开，九个
 | `ui_state.json` | 本机 UI 状态：模块布局、自定义 Agent、看板显示开关、性能档（运行时生成，不入 Git） |
 | `sounds/` | 语音包 `sounds/<客户端>/<语言>/<动作>_<变体>.mp3`，`prefs.json` 记录首选音 |
 | `avatars/manifest.json` | 角色立绘清单：名字、职衔、主色、裁切位置与缩放、六态气泡台词 |
-| `avatars/portrait_*.webp` | 9 张角色立绘，取自[蓝色大肥鱼](https://xn--pssy23gqgbz2d718b.com/characters) 同人整理项目，版权归原作者 |
+| `avatars/portrait_*.webp` | 9 张角色立绘，取自[蓝色大肥鱼](https://xn--pssy23gqgbz2d718b.com/characters) 同人整理项目；**非 MIT**，版权归原作者，见 [THIRD-PARTY-NOTICES.md §3](THIRD-PARTY-NOTICES.md) |
 | `tools/fetch-portraits.ps1` / `tools/trim-portraits.py` | 下载 / 裁边立绘的辅助脚本（一次性使用，日常运行不需要） |
 | `tools/perf-sample.ps1` | 资源占用采样脚本（改造前后对比用） |
 | `docs/settings-api.md` | 设置 / 布局 / Agent / 立绘 / 语音接口契约 |
