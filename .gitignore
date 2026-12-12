@@ -14,6 +14,9 @@ config.json.bak
 widget-host.json
 portrait_data.json
 messages-journal.json
+ui_state.json
+sounds/prefs.json
+.perf-reports/
 
 # 开发过程备份快照
 .backup-*/

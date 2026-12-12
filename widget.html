@@ -389,6 +389,42 @@ html[data-mode="pill"] .pill{display:inline-flex}
   transition:all .15s;
 }
 .pill-expand:hover{background:var(--sub2);color:var(--text);border-color:var(--border-top)}
+
+/* ============================================================
+   性能档：卡片是常驻桌面的，它的 backdrop-filter 背景模糊
+   是 GPU 进程占用最高的一项（实测占单核 30% 以上）。
+   balanced 只关模糊、保留动画；eco 连重阴影与动画一起收掉。
+   ============================================================ */
+html.perf-balanced .card,
+html.perf-balanced .pill,
+html.perf-balanced .popover,
+html.perf-balanced .dispatch-mask{
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+}
+html.perf-eco .card,
+html.perf-eco .pill,
+html.perf-eco .popover,
+html.perf-eco .dispatch-mask{
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+  box-shadow:0 6px 18px rgba(0,0,0,.34) !important;
+}
+html.perf-eco .live-dot.live,
+html.perf-eco .st-working .ar-live .lv-dot,
+html.perf-eco .card.st-working .scard-art img,
+html.perf-eco .ring-fill,
+html.perf-eco .bar-fill{
+  animation:none !important;
+}
+html.perf-eco *{
+  transition-duration:.08s !important;
+}
+/* 窗口不可见时整体停表，避免遮挡状态下还在合成 */
+html.page-hidden *{
+  animation-play-state:paused !important;
+  transition:none !important;
+}
 </style>
 </head>
 <body>
@@ -925,9 +961,17 @@ function renderMessages(m) {
 }
 
 /* ---------- 形态 / 缩放 / 主题控制 ---------- */
+/* 5 档降级为快捷档：只用于按钮与 Ctrl+滚轮跳档，不再是缩放取值的唯一来源 */
 const SCALE_PRESETS = [0.75, 0.85, 1.0, 1.2, 1.45];
-function snapScale(v) {
-  return SCALE_PRESETS.reduce((b, c) => Math.abs(c - v) < Math.abs(b - v) ? c : b, 1.0);
+const SCALE_MIN = 0.6, SCALE_MAX = 2.0, SCALE_STEP = 0.05;
+
+/* 连续缩放：夹到 0.6~2.0，按 0.05 步进取整，避免浮点尾巴（如 1.0500000000000003） */
+function clampScale(v) {
+  let n = parseFloat(v);
+  if (isNaN(n)) n = 1.0;
+  n = Math.round(n / SCALE_STEP) * SCALE_STEP;
+  n = Math.max(SCALE_MIN, Math.min(SCALE_MAX, n));
+  return Math.round(n * 100) / 100;
 }
 
 let lastSentW = 0, lastSentH = 0;
@@ -955,10 +999,11 @@ function applyMode(mode, notify) {
 }
 
 function applyScale(sc, notify) {
-  ZOOM = snapScale(sc);
+  ZOOM = clampScale(sc);
   document.documentElement.style.setProperty("--zoom", String(ZOOM));
+  /* 快捷档高亮：容差 0.03（近乎等于预设才亮），连续缩放时允许一个都不亮 */
   document.querySelectorAll("#qbScales .qb-pill").forEach((b) => {
-    b.classList.toggle("active", Math.abs(parseFloat(b.dataset.sc) - ZOOM) < 0.01);
+    b.classList.toggle("active", Math.abs(parseFloat(b.dataset.sc) - ZOOM) < 0.03);
   });
   lastSentW = 0; lastSentH = 0;
   notifySize();
@@ -1084,9 +1129,9 @@ function bindHostInteractions() {
   document.addEventListener("wheel", (ev) => {
     if (!ev.ctrlKey) return;
     ev.preventDefault();
-    const idx = SCALE_PRESETS.indexOf(ZOOM);
-    const next = Math.max(0, Math.min(SCALE_PRESETS.length - 1, idx + (ev.deltaY < 0 ? 1 : -1)));
-    applyScale(SCALE_PRESETS[next], true);
+    /* 连续缩放后 ZOOM 不一定是预设值，indexOf 会得到 -1 而跳到 0.75；
+       改为按 0.05 步进，预设档仍可用快捷按钮点选。 */
+    applyScale(ZOOM + (ev.deltaY < 0 ? SCALE_STEP : -SCALE_STEP), true);
   }, { passive: false });
 
   if (IN_HOST) {
@@ -1254,9 +1299,35 @@ function boot() {
     ro.observe($("pillEl"));
   }
 
+  // 性能档 + 不可见暂停：卡片常驻桌面，这两项直接决定 GPU 占用
+  loadPerfProfile();
+  document.addEventListener("visibilitychange", () => {
+    document.documentElement.classList.toggle("page-hidden", document.hidden);
+  });
+
   if (qs.has("demo")) { startDemo(); notifySize(); return; }
   connectLive();
   setTimeout(notifySize, 120);
+}
+
+/* 从 /api/ui/state 读性能档并套用；失败时按 balanced 处理 */
+async function loadPerfProfile() {
+  let profile = "balanced";
+  try {
+    const r = await fetch(apiUrl("/api/ui/state"), { cache: "no-store" });
+    if (r.ok) {
+      const st = await r.json();
+      if (st && st.perf && st.perf.profile) profile = st.perf.profile;
+    }
+  } catch (_) {}
+  applyPerfProfile(profile);
+}
+
+function applyPerfProfile(profile) {
+  const root = document.documentElement;
+  const p = (profile === "high" || profile === "eco") ? profile : "balanced";
+  root.classList.remove("perf-high", "perf-balanced", "perf-eco");
+  root.classList.add("perf-" + p);
 }
 boot();
 </script>

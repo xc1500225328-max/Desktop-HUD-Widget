@@ -51,6 +51,7 @@ namespace DesktopWidget
         public const int MA_NOACTIVATE = 3;
         public const int WM_NCLBUTTONDOWN = 0x00A1;
         public const int HTCAPTION = 2;
+        public const uint GA_ROOT = 2;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X; public int Y; }
@@ -85,6 +86,12 @@ namespace DesktopWidget
         public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(POINT pt);
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll")]
@@ -466,15 +473,23 @@ namespace DesktopWidget
             return Math.Round(a, 2);
         }
 
-        public static double SnapScale(double raw)
+        /// <summary>
+        /// 连续缩放归一化：夹到 0.6 ~ 2.0，按 0.05 步进取整。
+        /// 旧版 SnapScale 会把任意输入吸附到 ScalePresets 的 5 档，
+        /// 导致前端传 1.05 / 拖拽后的比例全被抹平，重启后又跳回去。
+        /// 现在 ScalePresets 只作托盘「快捷档」，不再参与归一化。
+        /// </summary>
+        public static double ClampScale(double raw)
         {
-            double best = ScalePresets[2], bestDiff = double.MaxValue;
-            for (int i = 0; i < ScalePresets.Length; i++)
-            {
-                double diff = Math.Abs(ScalePresets[i] - raw);
-                if (diff < bestDiff) { bestDiff = diff; best = ScalePresets[i]; }
-            }
-            return best;
+            if (double.IsNaN(raw) || double.IsInfinity(raw)) raw = 1.0;
+            if (raw < 0.6) raw = 0.6;
+            if (raw > 2.0) raw = 2.0;
+            double snapped = Math.Round(raw / 0.05) * 0.05;
+            snapped = Math.Round(snapped, 2);
+            // 浮点四舍五入可能正好越过边界（如 2.0000001），再夹一次
+            if (snapped < 0.6) snapped = 0.6;
+            if (snapped > 2.0) snapped = 2.0;
+            return snapped;
         }
 
         private static string JsonPath()
@@ -503,7 +518,7 @@ namespace DesktopWidget
                             c.CustomY = (int)JsonUtil.Num(d, "y", 0);
                         }
                         if (d.ContainsKey("scale") && d["scale"] != null)
-                            c.Scale = SnapScale(JsonUtil.Num(d, "scale", 1.0));
+                            c.Scale = ClampScale(JsonUtil.Num(d, "scale", 1.0));
                         if (d.ContainsKey("opacity") && d["opacity"] != null)
                             c.Opacity = NormalizeOpacity(JsonUtil.Num(d, "opacity", 0.85));
                         string mode = JsonUtil.Str(d, "mode", c.Mode);
@@ -526,7 +541,7 @@ namespace DesktopWidget
                     string v = (i + 1 < args.Length) ? args[i + 1] : null;
                     if (a == "--monitor" && v != null) { int n; if (int.TryParse(v, out n)) { c.Monitor = n; c.HasCustomPos = false; } i++; }
                     else if (a == "--corner" && v != null) { if (v == "tl" || v == "tr" || v == "bl" || v == "br") { c.Corner = v; c.HasCustomPos = false; } i++; }
-                    else if (a == "--scale" && v != null) { double sc; if (double.TryParse(v, NumberStyles.Any, CultureInfo.InvariantCulture, out sc)) c.Scale = SnapScale(sc); i++; }
+                    else if (a == "--scale" && v != null) { double sc; if (double.TryParse(v, NumberStyles.Any, CultureInfo.InvariantCulture, out sc)) c.Scale = ClampScale(sc); i++; }
                     else if (a == "--opacity" && v != null) { double op; if (double.TryParse(v, NumberStyles.Any, CultureInfo.InvariantCulture, out op)) c.Opacity = NormalizeOpacity(op); i++; }
                     else if (a == "--mode" && v != null) { if (v == "card" || v == "pill" || v == "portrait" || v == "landscape") c.Mode = v; i++; }
                     else if (a == "--theme" && v != null) { if (Array.IndexOf(ThemeIds, v) >= 0) c.Theme = v; i++; }
@@ -1099,6 +1114,7 @@ namespace DesktopWidget
         private ICoreWebView2Controller controller;
         private ICoreWebView2 webview;
         private McpWindow mcpWin;
+        private SettingsWindow settingsWin;
         private long msgToken;
 
         private System.Windows.Forms.Timer watchTimer;
@@ -1129,6 +1145,8 @@ namespace DesktopWidget
         private bool wallMonitorPinned;
         private bool serverOnline;
         private volatile bool serviceChecking;
+        private bool suspendedWeb;
+        private DateTime occludedSince = DateTime.MinValue;
 
         private static bool IsWallMode(string m) { return m == "portrait" || m == "landscape"; }
         private bool IsWallMode() { return IsWallMode(mode); }
@@ -1331,6 +1349,7 @@ namespace DesktopWidget
         private void SetInputFocus(bool active)
         {
             if (locked) active = false;
+            if (active) ResumeWeb();   // 用户要输入，先把挂起的渲染恢复回来
             if (inputFocusActive == active) return;
             inputFocusActive = active;
             ApplyLockStyle();
@@ -1516,6 +1535,24 @@ namespace DesktopWidget
                 string raw = args.get_WebMessageAsJson();
                 var d = JsonUtil.Parse(raw);
                 if (d == null) return;
+                HandleWebMessage(d, false);
+            }
+            catch (Exception ex)
+            {
+                Dbg.Log("处理 WebMessage 出错：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 统一处理来自 WebView 的配置类消息。
+        /// pushToWeb=true 时把新状态回推给 widget.html —— 设置中心 SettingsWindow 里
+        /// 改完配置需要让小组件同步刷新，而 widget.html 自己发起的改动无需回推。
+        /// </summary>
+        internal void HandleWebMessage(Dictionary<string, object> d, bool pushToWeb)
+        {
+            if (d == null) return;
+            try
+            {
                 string type = JsonUtil.Str(d, "type", "");
 
                 if (type == "drag_start" && !locked && !IsWallMode())
@@ -1538,6 +1575,28 @@ namespace DesktopWidget
                             PlaceWindow();
                             UpdateWebViewBounds();
                         }
+                        // 拖拽 resize 也要把尺寸换算回连续 scale 一起落盘，
+                        // 否则重启后 ComputeFallbackSize() 会按旧 zoom 把窗口弹回去。
+                        //
+                        // 换算注意：widget.html 的 notifySize() 发的是
+                        // getBoundingClientRect() + 固定 24px 补白，而 .stage 上有
+                        // transform:scale(--zoom) —— 也就是尺寸已乘过 zoom、补白没乘。
+                        // 且 .card 只有宽固定(368px)、高随内容变；.pill 只有高固定(42px)、
+                        // 宽随内容变。所以两个轴里只有一个可信，宽高平均会被噪声轴带偏。
+                        // 这里分别按两个轴反算，取「更接近当前 zoom」的那个作为结果，
+                        // 天然选中长度固定的那一轴，避免单边误差。
+                        double baseW = (mode == "pill") ? 450.0 : 392.0;
+                        double baseH = (mode == "pill") ? 68.0 : 535.0;
+                        double byW = cssW / baseW;
+                        double byH = cssH / baseH;
+                        double pick = (Math.Abs(byW - zoom) <= Math.Abs(byH - zoom)) ? byW : byH;
+                        double newZoom = HostConfig.ClampScale(pick);
+                        if (Math.Abs(newZoom - zoom) >= 0.05)
+                        {
+                            zoom = newZoom;
+                            PersistConfig();
+                            SyncMenuChecks();
+                        }
                     }
                 }
                 else if (type == "focus_input")
@@ -1547,19 +1606,19 @@ namespace DesktopWidget
                 }
                 else if (type == "set_mode")
                 {
-                    SetMode(JsonUtil.Str(d, "mode", "card"), false);
+                    SetMode(JsonUtil.Str(d, "mode", "card"), pushToWeb);
                 }
                 else if (type == "set_scale")
                 {
-                    SetScale(JsonUtil.Num(d, "scale", 1.0), false);
+                    SetScale(JsonUtil.Num(d, "scale", 1.0), pushToWeb);
                 }
                 else if (type == "set_opacity")
                 {
-                    SetOpacity(JsonUtil.Num(d, "opacity", 0.85), false);
+                    SetOpacity(JsonUtil.Num(d, "opacity", 0.85), pushToWeb);
                 }
                 else if (type == "set_theme")
                 {
-                    SetTheme(JsonUtil.Str(d, "theme", "dark"), false);
+                    SetTheme(JsonUtil.Str(d, "theme", "dark"), pushToWeb);
                 }
                 else if (type == "toggle_lock")
                 {
@@ -1571,6 +1630,7 @@ namespace DesktopWidget
                 }
                 else if (type == "set_autostart")
                 {
+                    // JsonUtil.Num 已兼容 bool（true → 1），settings.html 直接发 true/false 也能识别
                     bool en = JsonUtil.Num(d, "enabled", 0) != 0;
                     BeginInvoke((MethodInvoker)delegate { SetAutoStart(en); });
                 }
@@ -1582,6 +1642,10 @@ namespace DesktopWidget
                 else if (type == "open_mcp")
                 {
                     BeginInvoke((MethodInvoker)OpenMcpWindow);
+                }
+                else if (type == "open_settings")
+                {
+                    BeginInvoke((MethodInvoker)OpenSettingsWindow);
                 }
                 else if (type == "open_url")
                 {
@@ -1751,9 +1815,95 @@ namespace DesktopWidget
                 IntPtr h = Handle;
                 if (h == IntPtr.Zero || !Native.IsWindow(h)) return;
                 if (!InPlace()) PlaceWindow();
+                OcclusionTick();
                 ServiceWatchTick();
             };
             watchTimer.Start();
+        }
+
+        /* ---------- 遮挡挂起（省电 / 省内存） ----------
+         * 目标：锁定状态且窗口被遮挡超过 30 秒后，让 WebView2 停止渲染以省 CPU/内存；
+         * 鼠标移回或解锁时立即恢复。
+         *
+         * 为什么不用 webview.TrySuspendAsync()：它定义在 ICoreWebView2_3 上，
+         * 而本项目手写的 COM 声明只有 ICoreWebView2（v1）与 ICoreWebView2Controller2，
+         * ComImport 不支持接口继承，要用就得把 v1 的 33 个槽 + _2 的 3 个 + _3 的 3 个
+         * 全部按顺序重抄一遍 —— 抄错一个槽位就是调用错位（崩溃或乱调方法），
+         * 风险远大于收益。改用 v1 里稳定的 controller.put_IsVisible(0/1)：
+         * 这正是 TrySuspend 的前置条件（文档要求 IsVisible 为 false），
+         * 渲染进程会随之停止绘制该 WebView，达到同样的省资源目的，且有回退保证。
+         */
+        private void OcclusionTick()
+        {
+            try
+            {
+                if (IsWallMode()) return;
+                if (controller == null) return;
+                if (suspendedWeb) { if (ShouldStaySuspended()) return; ResumeWeb(); return; }
+                if (!ShouldStaySuspended())
+                {
+                    occludedSince = DateTime.MinValue;
+                    return;
+                }
+                if (occludedSince == DateTime.MinValue) { occludedSince = DateTime.Now; return; }
+                if ((DateTime.Now - occludedSince).TotalSeconds >= 30.0) TrySuspendWeb();
+            }
+            catch { }
+        }
+
+        private bool ShouldStaySuspended()
+        {
+            IntPtr h = Handle;
+            if (h == IntPtr.Zero || !Native.IsWindow(h)) return false;
+            if (!locked) return false;           // 解锁即可交互，绝不挂起
+            if (inputFocusActive) return false;  // 正在输入，绝不挂起
+            if (isDragging) return false;
+            // 鼠标停在窗口上，说明用户正要操作
+            if (WindowContainsCursor(h)) return false;
+            return !Native.IsWindowVisible(h);
+        }
+
+        private bool WindowContainsCursor(IntPtr h)
+        {
+            Point p = Cursor.Position;
+            Native.RECT r;
+            if (!Native.GetWindowRect(h, out r)) return false;
+            return p.X >= r.Left && p.X <= r.Right && p.Y >= r.Top && p.Y <= r.Bottom;
+        }
+
+        /// <summary>失败安全：任何异常都静默，最多退回「不挂起」的原行为。</summary>
+        private void TrySuspendWeb()
+        {
+            if (suspendedWeb || controller == null) return;
+            try
+            {
+                controller.put_IsVisible(0);
+                suspendedWeb = true;
+                Dbg.Log("窗口遮挡超过 30 秒，已暂停 WebView2 渲染以省资源");
+            }
+            catch (Exception ex)
+            {
+                suspendedWeb = false;
+                Dbg.Log("挂起 WebView2 失败（已忽略）：" + ex.Message);
+            }
+            finally
+            {
+                occludedSince = DateTime.MinValue;
+            }
+        }
+
+        /// <summary>恢复渲染。put_IsVisible(1) 幂等，可放心重复调用。</summary>
+        private void ResumeWeb()
+        {
+            if (!suspendedWeb) return;
+            suspendedWeb = false;
+            occludedSince = DateTime.MinValue;
+            try
+            {
+                if (controller != null) controller.put_IsVisible(1);
+                Dbg.Log("已恢复 WebView2 渲染");
+            }
+            catch { }
         }
 
         /// <summary>
@@ -1933,6 +2083,7 @@ namespace DesktopWidget
                 trayMenu.Closed += delegate { StopMenuDismissWatch(); };
 
                 trayMenu.Items.Add("✦  一键管理 Agent MCP…", null, delegate { OpenMcpWindow(); });
+                trayMenu.Items.Add("⚙  设置…", null, delegate { OpenSettingsWindow(); });
                 trayMenu.Items.Add("↗  打开全屏仪表盘", null, delegate { OpenUrl(Service.CurrentApi(cfg) + "/"); });
                 trayMenu.Items.Add("▤  打开程序目录", null, delegate { OpenUrl(AppDomain.CurrentDomain.BaseDirectory); });
                 trayMenu.Items.Add(new ToolStripSeparator());
@@ -1952,7 +2103,7 @@ namespace DesktopWidget
                 modeMenu.DropDownItems.Add(modeLandscapeItem);
                 trayMenu.Items.Add(modeMenu);
 
-                var sizeMenu = new ToolStripMenuItem("⊞  显示尺寸（固定比例）");
+                var sizeMenu = new ToolStripMenuItem("⊞  显示尺寸 / 缩放（快捷档）");
                 scaleMenuItems.Clear();
                 for (int i = 0; i < HostConfig.ScalePresets.Length; i++)
                 {
@@ -1962,6 +2113,9 @@ namespace DesktopWidget
                     sizeMenu.DropDownItems.Add(item);
                     scaleMenuItems.Add(item);
                 }
+                sizeMenu.DropDownItems.Add(new ToolStripSeparator());
+                sizeMenu.DropDownItems.Add("缩放 +5%", null, delegate { StepScale(1); });
+                sizeMenu.DropDownItems.Add("缩放 -5%", null, delegate { StepScale(-1); });
                 sizeMenu.DropDownItems.Add(new ToolStripSeparator());
                 sizeMenu.DropDownItems.Add("放大一档", null, delegate { StepScale(1); });
                 sizeMenu.DropDownItems.Add("缩小一档", null, delegate { StepScale(-1); });
@@ -2032,7 +2186,7 @@ namespace DesktopWidget
             if (modePillItem != null) modePillItem.Checked = (mode == "pill");
             if (modeLandscapeItem != null) modeLandscapeItem.Checked = (mode == "landscape");
             for (int i = 0; i < scaleMenuItems.Count; i++)
-                scaleMenuItems[i].Checked = Math.Abs((double)scaleMenuItems[i].Tag - zoom) < 0.01;
+                scaleMenuItems[i].Checked = Math.Abs((double)scaleMenuItems[i].Tag - zoom) < 0.03;
             for (int i = 0; i < themeMenuItems.Count; i++)
                 themeMenuItems[i].Checked = ((string)themeMenuItems[i].Tag == theme);
             for (int i = 0; i < opacityMenuItems.Count; i++)
@@ -2105,25 +2259,22 @@ namespace DesktopWidget
 
         private void SetScale(double newScale, bool pushToWeb)
         {
-            double snapped = HostConfig.SnapScale(newScale);
-            if (Math.Abs(snapped - zoom) < 0.001) return;
-            zoom = snapped;
+            double clamped = HostConfig.ClampScale(newScale);
+            if (Math.Abs(clamped - zoom) < 0.001) return;
+            zoom = clamped;
             PersistConfig();
             SyncMenuChecks();
             if (pushToWeb) PushStateToWeb();
         }
 
+        /// <summary>
+        /// 按 0.05 步进增减缩放（托盘「缩放 +5% / -5%」）。
+        /// 旧实现是按「跳到相邻预设」写的，连续缩放下已经没有意义，
+        /// 改成在当前 zoom 上直接叠 0.05 的整数倍。
+        /// </summary>
         private void StepScale(int delta)
         {
-            int idx = 2;
-            double best = double.MaxValue;
-            for (int i = 0; i < HostConfig.ScalePresets.Length; i++)
-            {
-                double d = Math.Abs(HostConfig.ScalePresets[i] - zoom);
-                if (d < best) { best = d; idx = i; }
-            }
-            int next = Math.Max(0, Math.Min(HostConfig.ScalePresets.Length - 1, idx + delta));
-            SetScale(HostConfig.ScalePresets[next], true);
+            SetScale(HostConfig.ClampScale(zoom + delta * 0.05), true);
         }
 
         private void SetTheme(string newTheme, bool pushToWeb)
@@ -2149,6 +2300,7 @@ namespace DesktopWidget
         private void ToggleLock()
         {
             locked = !locked;
+            ResumeWeb();   // 解锁后要能立刻交互，挂起状态必须解除
             ApplyLockStyle();
             PersistConfig();
             SyncMenuChecks();
@@ -2203,6 +2355,7 @@ namespace DesktopWidget
 
         private void ReloadWeb()
         {
+            ResumeWeb();
             if (webview != null)
             {
                 try
@@ -2271,6 +2424,35 @@ namespace DesktopWidget
             Native.SetForegroundWindow(mcpWin.Handle);
         }
 
+        private void OpenSettingsWindow()
+        {
+            if (settingsWin != null && !settingsWin.IsDisposed)
+            {
+                if (settingsWin.WindowState == FormWindowState.Minimized) settingsWin.WindowState = FormWindowState.Normal;
+                settingsWin.Activate();
+                Native.SetForegroundWindow(settingsWin.Handle);
+                return;
+            }
+            if (sharedEnv == null)
+            {
+                // WebView2 尚未就绪时极简兜底
+                OpenUrl(Service.CurrentApi(cfg) + "/settings.html");
+                return;
+            }
+            Rectangle scr = TargetScreen();
+            Service.Probe(cfg, 600);
+            serverOnline = !cfg.ForceDemo && !string.IsNullOrEmpty(Service.LiveApi);
+            string url = (serverOnline && !cfg.ForceDemo)
+                ? (Service.CurrentApi(cfg) + "/settings.html")
+                : (new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.html")).AbsoluteUri +
+                   "?api=" + Uri.EscapeDataString(cfg.Api));
+            settingsWin = new SettingsWindow(this, sharedEnv, url, scr, currentScale);
+            settingsWin.FormClosed += delegate { settingsWin = null; };
+            settingsWin.Show();
+            settingsWin.Activate();
+            Native.SetForegroundWindow(settingsWin.Handle);
+        }
+
         private static void OpenUrl(string target)
         {
             try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
@@ -2295,6 +2477,7 @@ namespace DesktopWidget
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             if (mcpWin != null && !mcpWin.IsDisposed) { try { mcpWin.Close(); } catch { } mcpWin = null; }
+            if (settingsWin != null && !settingsWin.IsDisposed) { try { settingsWin.Close(); } catch { } settingsWin = null; }
             if (watchTimer != null) { watchTimer.Stop(); watchTimer.Dispose(); watchTimer = null; }
             if (menuDismissTimer != null) { menuDismissTimer.Stop(); menuDismissTimer.Dispose(); menuDismissTimer = null; }
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
@@ -2422,6 +2605,147 @@ namespace DesktopWidget
                 else if (type == "close")
                 {
                     BeginInvoke((MethodInvoker)Close);
+                }
+            }
+            catch { }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (controller != null) { try { controller.Close(); } catch { } controller = null; }
+            webview = null;
+            base.OnFormClosed(e);
+        }
+    }
+
+    /* ================= 原生 WebView2 设置中心独立窗口（不弹浏览器） ================= */
+    /* 结构与 McpWindow 保持一致（圆角 / 背景色 / SyncWebBounds / 错误日志），
+     * 差异只在标题、尺寸（设置项多，比 MCP 窗口宽一些）和加载的页面。 */
+    internal class SettingsWindow : Form,
+        ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+        ICoreWebView2WebMessageReceivedEventHandler
+    {
+        private readonly ICoreWebView2Environment env;
+        private readonly string url;
+        private readonly WidgetForm host;
+        private ICoreWebView2Controller controller;
+        private ICoreWebView2 webview;
+        private long msgToken;
+
+        public SettingsWindow(WidgetForm owner, ICoreWebView2Environment sharedEnv, string targetUrl, Rectangle scr, double scale)
+        {
+            env = sharedEnv;
+            url = targetUrl;
+            host = owner;
+
+            Text = "桌面仪表 · 设置";
+            Icon = AppIcon.Load();
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = true;
+            BackColor = Color.FromArgb(15, 19, 26);
+
+            int w = Math.Min((int)(scr.Width * 0.9), (int)Math.Round(920 * scale));
+            int h = Math.Min((int)(scr.Height * 0.9), (int)Math.Round(760 * scale));
+            Size = new Size(w, h);
+            Location = new Point(scr.Left + (scr.Width - w) / 2, scr.Top + (scr.Height - h) / 2);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            try
+            {
+                // Win11 原生圆角与阴影（DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2）
+                int pref = 2;
+                Native.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+            }
+            catch { }
+            try
+            {
+                env.CreateCoreWebView2Controller(Handle, this);
+            }
+            catch (Exception ex)
+            {
+                Dbg.Log("SettingsWindow 创建 Controller 失败：" + ex.Message);
+            }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            SyncWebBounds();
+        }
+
+        private void SyncWebBounds()
+        {
+            if (controller == null) return;
+            try
+            {
+                controller.put_Bounds(new Native.RECT { Left = 0, Top = 0, Right = ClientSize.Width, Bottom = ClientSize.Height });
+                controller.NotifyParentWindowPositionChanged();
+            }
+            catch { }
+        }
+
+        void ICoreWebView2CreateCoreWebView2ControllerCompletedHandler.Invoke(
+            int errorCode, ICoreWebView2Controller createdController)
+        {
+            if (errorCode < 0 || createdController == null) return;
+            try
+            {
+                controller = createdController;
+                webview = controller.get_CoreWebView2();
+                var ctrl2 = controller as ICoreWebView2Controller2;
+                if (ctrl2 != null)
+                    ctrl2.put_DefaultBackgroundColor(new COREWEBVIEW2_COLOR { A = 255, R = 15, G = 19, B = 26 });
+
+                var settings = webview.get_Settings();
+                settings.put_IsScriptEnabled(1);
+                settings.put_IsWebMessageEnabled(1);
+                settings.put_AreDefaultContextMenusEnabled(0);
+                settings.put_IsStatusBarEnabled(0);
+                settings.put_IsZoomControlEnabled(0);
+
+                webview.add_WebMessageReceived(this, out msgToken);
+                controller.put_IsVisible(1);
+                SyncWebBounds();
+                webview.Navigate(url);
+            }
+            catch (Exception ex)
+            {
+                Dbg.Log("SettingsWindow 初始化失败：" + ex.Message);
+            }
+        }
+
+        void ICoreWebView2WebMessageReceivedEventHandler.Invoke(
+            ICoreWebView2 sender, ICoreWebView2WebMessageReceivedEventArgs args)
+        {
+            try
+            {
+                var d = JsonUtil.Parse(args.get_WebMessageAsJson());
+                if (d == null) return;
+                string type = JsonUtil.Str(d, "type", "");
+                if (type == "drag_start")
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        Native.ReleaseCapture();
+                        Native.SendMessage(Handle, Native.WM_NCLBUTTONDOWN, (IntPtr)Native.HTCAPTION, IntPtr.Zero);
+                    });
+                }
+                else if (type == "close")
+                {
+                    BeginInvoke((MethodInvoker)Close);
+                }
+                else
+                {
+                    // 设置项改动全部交给宿主执行并回推给 widget.html，
+                    // 否则 settings.html 里改主题 / 缩放 / 透明度不会生效。
+                    if (host != null && !host.IsDisposed)
+                    {
+                        host.BeginInvoke((MethodInvoker)delegate { host.HandleWebMessage(d, true); });
+                    }
                 }
             }
             catch { }

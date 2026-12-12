@@ -1,0 +1,2380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icons/app.ico">
+<title>桌面仪表 · 设置中心</title>
+<style>
+:root{
+  --bg:#0f131a; --panel:#151b24; --panel2:#1b222d; --line:rgba(255,255,255,.09);
+  --text:#e6ecf4; --dim:#8f9cab; --faint:#5f6b7a;
+  --ok:#52c7a8; --warn:#f2a644; --bad:#e65f55; --blue:#5cb8ff;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --sans:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{
+  margin:0;padding:0;width:100%;height:100%;overflow:hidden;
+  background:var(--bg);color:var(--text);font-family:var(--sans);
+}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:#2d3746;border-radius:4px}
+::-webkit-scrollbar-track{background:transparent}
+
+.win{
+  display:flex;flex-direction:column;height:100vh;
+  border:1px solid rgba(255,255,255,.11);
+  background:radial-gradient(120% 80% at 50% 0%,#151c27 0%,var(--bg) 60%);
+}
+
+/* ---------- 可拖动标题栏（照抄 mcp.html） ---------- */
+.titlebar{
+  display:flex;align-items:center;gap:10px;
+  padding:11px 14px 10px;border-bottom:1px solid var(--line);
+  cursor:grab;user-select:none;-webkit-user-select:none;flex:none;
+}
+.titlebar:active{cursor:grabbing}
+.tb-icon{
+  width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(92,184,255,.14);border:1px solid rgba(92,184,255,.32);color:var(--blue);font-size:13px;flex:none;
+}
+.tb-title{font-size:14px;font-weight:650;letter-spacing:.02em}
+.tb-sub{font-size:11px;color:var(--dim);margin-left:2px}
+.tb-actions{margin-left:auto;display:flex;align-items:center;gap:6px}
+.tb-btn{
+  background:var(--panel2);border:1px solid var(--line);color:var(--dim);
+  border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;font-family:var(--sans);
+  transition:all .15s;
+}
+.tb-btn:hover{color:var(--text);border-color:rgba(255,255,255,.22)}
+.tb-close{
+  width:28px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:14px;
+}
+.tb-close:hover{background:#3a1d20;border-color:#6e2f36;color:#ff8a93}
+
+/* ---------- 骨架：左导航 + 右内容 ---------- */
+.shell{flex:1;min-height:0;display:flex}
+.nav{
+  width:184px;flex:none;border-right:1px solid var(--line);
+  padding:10px 8px;overflow:auto;display:flex;flex-direction:column;gap:2px;
+}
+.nav-item{
+  display:flex;align-items:center;gap:9px;width:100%;text-align:left;
+  background:transparent;border:1px solid transparent;border-radius:9px;
+  padding:8px 10px;font-size:12.5px;color:var(--dim);cursor:pointer;font-family:var(--sans);
+  transition:all .13s;
+}
+.nav-item:hover{background:var(--panel);color:var(--text)}
+.nav-item.active{
+  background:rgba(92,184,255,.13);border-color:rgba(92,184,255,.34);color:#b9e2ff;font-weight:600;
+}
+.nav-ico{width:16px;text-align:center;flex:none;font-size:13px;opacity:.9}
+.nav-dot{margin-left:auto;width:6px;height:6px;border-radius:99px;background:var(--warn);flex:none;display:none}
+.nav-item.dirty .nav-dot{display:block}
+
+.main{flex:1;min-width:0;overflow:auto;padding:14px 18px 22px}
+.sec-head{margin:0 0 12px}
+.sec-title{font-size:15px;font-weight:650;margin:0 0 3px}
+.sec-sub{font-size:11.5px;color:var(--dim);line-height:1.45}
+
+/* ---------- 通用卡片 / 控件 ---------- */
+.card{
+  background:var(--panel);border:1px solid var(--line);border-radius:11px;
+  padding:12px 13px;margin-bottom:10px;
+}
+.card-title{
+  font-size:12.5px;font-weight:650;margin:0 0 3px;display:flex;align-items:center;gap:7px;
+}
+.card-note{font-size:11px;color:var(--dim);line-height:1.45;margin:0 0 10px}
+.card-note:last-child{margin-bottom:0}
+.fld{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px dashed rgba(255,255,255,.06)}
+.fld:first-of-type{border-top:0}
+.fld-label{flex:none;width:150px;font-size:12px;color:var(--text)}
+.fld-label small{display:block;font-size:10.5px;color:var(--faint);font-weight:400;line-height:1.35;margin-top:1px}
+.fld-ctl{flex:1;min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fld-ctl.wide{flex-wrap:wrap}
+
+input[type=text],input[type=number],select,textarea{
+  background:#0a0d12;border:1px solid var(--line);color:var(--text);
+  border-radius:7px;padding:5px 8px;font-size:12px;font-family:var(--sans);outline:none;
+  min-width:0;
+}
+input[type=text]:focus,input[type=number]:focus,select:focus,textarea:focus{
+  border-color:rgba(92,184,255,.5);
+}
+input[type=number]{width:84px;font-family:var(--mono)}
+input[type=text]{width:100%;max-width:340px}
+input[type=color]{
+  width:38px;height:26px;padding:0;border:1px solid var(--line);border-radius:6px;
+  background:#0a0d12;cursor:pointer;
+}
+input[type=range]{
+  -webkit-appearance:none;appearance:none;height:4px;border-radius:99px;
+  background:#26303d;outline:none;flex:1;min-width:110px;max-width:300px;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:13px;height:13px;border-radius:99px;
+  background:var(--blue);border:2px solid #0f131a;cursor:pointer;
+}
+input[type=checkbox]{
+  -webkit-appearance:none;appearance:none;width:15px;height:15px;flex:none;
+  border:1px solid rgba(255,255,255,.24);border-radius:4px;background:#0a0d12;cursor:pointer;position:relative;
+}
+input[type=checkbox]:checked{background:rgba(92,184,255,.85);border-color:rgba(92,184,255,.9)}
+input[type=checkbox]:checked::after{
+  content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;
+  border:solid #0b1017;border-width:0 2px 2px 0;transform:rotate(42deg);
+}
+.val{
+  font-family:var(--mono);font-size:11.5px;color:var(--blue);min-width:52px;
+  text-align:right;flex:none;
+}
+.hint{font-size:10.5px;color:var(--faint);line-height:1.4}
+.hint.warn{color:var(--warn)}
+
+.btn{
+  background:var(--panel2);border:1px solid var(--line);color:var(--dim);
+  border-radius:8px;padding:5px 11px;font-size:11.5px;cursor:pointer;font-family:var(--sans);
+  transition:all .13s;white-space:nowrap;
+}
+.btn:hover{color:var(--text);border-color:rgba(255,255,255,.22)}
+.btn.primary{background:rgba(92,184,255,.16);border-color:rgba(92,184,255,.42);color:#b9e2ff}
+.btn.primary:hover{background:rgba(92,184,255,.26)}
+.btn.ok{background:rgba(82,199,168,.15);border-color:rgba(82,199,168,.4);color:var(--ok)}
+.btn.ok:hover{background:rgba(82,199,168,.25)}
+.btn.danger{background:rgba(230,95,85,.14);border-color:rgba(230,95,85,.38);color:var(--bad)}
+.btn.danger:hover{background:rgba(230,95,85,.24)}
+.btn.tiny{padding:2px 7px;font-size:10.5px;border-radius:6px}
+button:disabled{opacity:.45;cursor:not-allowed}
+
+.badge{
+  font-size:10px;padding:1px 6px;border-radius:99px;font-weight:500;
+  border:1px solid var(--line);color:var(--faint);white-space:nowrap;
+}
+.badge.ok{color:var(--ok);border-color:rgba(82,199,168,.38);background:rgba(82,199,168,.12)}
+.badge.det{color:var(--blue);border-color:rgba(92,184,255,.34);background:rgba(92,184,255,.10)}
+.badge.warn{color:var(--warn);border-color:rgba(242,166,68,.36);background:rgba(242,166,68,.10)}
+.badge.bad{color:var(--bad);border-color:rgba(230,95,85,.36);background:rgba(230,95,85,.10)}
+
+/* 主题色块 */
+.theme-grid{display:flex;gap:9px;flex-wrap:wrap}
+.theme-sw{
+  width:104px;border:1px solid var(--line);border-radius:10px;padding:8px;cursor:pointer;
+  background:var(--panel2);text-align:left;font-family:var(--sans);transition:all .13s;
+}
+.theme-sw:hover{border-color:rgba(255,255,255,.24)}
+.theme-sw.active{border-color:rgba(92,184,255,.6);box-shadow:0 0 0 1px rgba(92,184,255,.35) inset}
+.theme-chip{height:34px;border-radius:7px;margin-bottom:6px;border:1px solid rgba(255,255,255,.12)}
+.theme-name{font-size:11.5px;color:var(--text)}
+.theme-desc{font-size:10px;color:var(--faint);margin-top:1px}
+
+/* 分段按钮 */
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{
+  background:transparent;border:0;color:var(--dim);padding:5px 11px;font-size:11.5px;
+  cursor:pointer;font-family:var(--sans);
+}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.active{background:rgba(92,184,255,.16);color:#b9e2ff;font-weight:600}
+
+/* 布局模块行 */
+.mod-row{
+  display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;
+  border:1px solid var(--line);background:var(--panel2);margin-bottom:6px;
+}
+.mod-row.off{opacity:.55}
+.mod-row .mod-idx{font-family:var(--mono);font-size:10.5px;color:var(--faint);width:16px;flex:none}
+.mod-main{flex:1;min-width:0}
+.mod-name{font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px}
+.mod-desc{font-size:10.5px;color:var(--faint);margin-top:1px}
+.mod-wh{display:flex;align-items:center;gap:5px;flex:none;font-size:10.5px;color:var(--faint)}
+.mod-wh input[type=number]{width:58px;padding:3px 5px;font-size:11px}
+.mod-wh input[type=range]{min-width:64px;max-width:64px;flex:none}
+.mod-move{display:flex;flex-direction:column;gap:2px;flex:none}
+.mod-move button{
+  width:20px;height:15px;padding:0;line-height:1;font-size:9px;
+  background:var(--panel);border:1px solid var(--line);border-radius:4px;color:var(--dim);cursor:pointer;
+}
+.mod-move button:hover{color:var(--text);border-color:rgba(255,255,255,.24)}
+
+/* Agent 行 */
+.ag-row{border:1px solid var(--line);border-radius:10px;background:var(--panel2);margin-bottom:7px;overflow:hidden}
+.ag-row.off{opacity:.55}
+.ag-show{display:inline-flex;align-items:center;gap:5px;flex:none;font-size:11px;
+  color:var(--dim);cursor:pointer;user-select:none;white-space:nowrap;
+  border:1px solid var(--line);border-radius:999px;padding:3px 9px}
+.ag-show:hover{border-color:var(--border-top);color:var(--text)}
+.ag-show input{margin:0;cursor:pointer}
+.ag-head{display:flex;align-items:center;gap:9px;padding:8px 10px}
+.ag-ico{
+  width:26px;height:26px;border-radius:7px;flex:none;overflow:hidden;
+  display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;
+  border:1px solid rgba(255,255,255,.14);
+}
+.ag-ico img{width:17px;height:17px;object-fit:contain;display:block}
+.ag-ico img.inv-dark{filter:invert(1)}
+.ag-meta{flex:1;min-width:0}
+.ag-name{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ag-sub{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:1px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag-editor{
+  border-top:1px dashed rgba(255,255,255,.09);padding:10px 11px 12px;background:rgba(10,13,18,.5);
+}
+.ag-editor .fld-label{width:112px}
+.bub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:7px;width:100%}
+.bub-item{display:flex;flex-direction:column;gap:3px}
+.bub-item label{font-size:10.5px;color:var(--faint)}
+.bub-item input{max-width:none;width:100%}
+
+/* 语音矩阵 */
+.voice-block{border:1px solid var(--line);border-radius:10px;background:var(--panel2);margin-bottom:7px;overflow:hidden}
+.voice-head{display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;user-select:none}
+.voice-head:hover{background:rgba(255,255,255,.03)}
+.voice-body{border-top:1px dashed rgba(255,255,255,.09);padding:9px 10px 11px;overflow-x:auto}
+.vt{width:100%;border-collapse:collapse;font-size:11px}
+.vt th{
+  text-align:left;font-weight:600;color:var(--dim);padding:5px 7px;font-size:10.5px;
+  border-bottom:1px solid var(--line);white-space:nowrap;
+}
+.vt td{padding:6px 7px;border-bottom:1px dashed rgba(255,255,255,.06);vertical-align:top}
+.vt td.vt-lang{font-family:var(--mono);color:var(--blue);width:56px;white-space:nowrap}
+.vt tr:last-child td{border-bottom:0}
+.vcell{display:flex;flex-direction:column;gap:4px;min-width:132px}
+.vcell .vc-cnt{font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+.vcell .vc-cnt.empty{color:var(--faint)}
+.vcell select{width:100%;font-size:10.5px;padding:3px 5px}
+.vcell .vc-act{display:flex;gap:4px;flex-wrap:wrap}
+.uploader{position:relative;overflow:hidden;display:inline-block}
+.uploader input[type=file]{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+
+/* 运行时只读表 */
+.rt-table{width:100%;border-collapse:collapse;font-size:11.5px}
+.rt-table td{padding:4px 8px;border-bottom:1px dashed rgba(255,255,255,.06)}
+.rt-table td:first-child{color:var(--dim);width:132px;white-space:nowrap}
+.rt-table td:last-child{font-family:var(--mono);color:var(--text);word-break:break-all}
+.rt-table tr:last-child td{border-bottom:0}
+
+/* toast / 提示条 */
+.toast{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:64px;z-index:90;
+  display:none;padding:8px 14px;border-radius:9px;font-size:12px;max-width:70vw;
+  background:rgba(82,199,168,.14);border:1px solid rgba(82,199,168,.4);color:var(--ok);
+  box-shadow:0 8px 26px rgba(0,0,0,.45);
+}
+.toast.err{background:rgba(230,95,85,.14);border-color:rgba(230,95,85,.42);color:var(--bad)}
+.toast.show{display:block}
+
+.restart-bar{
+  display:none;margin:0 0 11px;padding:9px 12px;border-radius:9px;font-size:11.5px;line-height:1.5;
+  background:rgba(242,166,68,.13);border:1px solid rgba(242,166,68,.42);color:var(--warn);
+}
+.restart-bar.show{display:block}
+.restart-bar b{color:#ffd08a}
+
+/* 底部固定操作条 */
+.footbar{
+  flex:none;display:flex;align-items:center;gap:9px;
+  padding:9px 14px;border-top:1px solid var(--line);background:rgba(15,19,26,.96);
+}
+.foot-state{font-size:11.5px;color:var(--faint);display:flex;align-items:center;gap:7px}
+.foot-state .dot{width:6px;height:6px;border-radius:99px;background:var(--faint);flex:none}
+.foot-state.dirty{color:var(--warn)}
+.foot-state.dirty .dot{background:var(--warn)}
+.foot-actions{margin-left:auto;display:flex;gap:7px}
+
+/* 空态 / 加载态 */
+.empty{
+  padding:18px 6px;text-align:center;font-size:11.5px;color:var(--faint);
+}
+.skel{height:11px;border-radius:6px;background:linear-gradient(90deg,#1b222d,#232d3a,#1b222d);
+  background-size:200% 100%;animation:sk 1.1s linear infinite;margin-bottom:8px}
+@keyframes sk{0%{background-position:0 0}100%{background-position:-200% 0}}
+
+/* 窄屏：上下堆叠 */
+@media (max-width:760px){
+  .shell{flex-direction:column}
+  .nav{
+    width:auto;flex-direction:row;overflow-x:auto;overflow-y:hidden;
+    border-right:0;border-bottom:1px solid var(--line);padding:8px;gap:5px;
+  }
+  .nav-item{white-space:nowrap;padding:6px 10px}
+  .nav-dot{margin-left:4px}
+  .main{padding:12px 12px 18px}
+  .fld{flex-wrap:wrap}
+  .fld-label{width:100%}
+  .mod-wh input[type=range]{max-width:52px;min-width:52px}
+}
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="titlebar" id="titleBar">
+    <span class="tb-icon">⚙</span>
+    <div>
+      <div class="tb-title">桌面仪表 · 设置中心</div>
+      <div class="tb-sub">九分区统一配置 · 改动即时预览 · 保存后原子落盘</div>
+    </div>
+    <div class="tb-actions">
+      <button class="tb-btn" id="btnReload" type="button">重新载入</button>
+      <button class="tb-btn tb-close" id="btnClose" type="button" title="关闭">✕</button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <nav class="nav" id="nav"></nav>
+    <div class="main">
+      <div class="restart-bar" id="restartBar"></div>
+      <div class="sec-head">
+        <h2 class="sec-title" id="secTitle">外观</h2>
+        <p class="sec-sub" id="secSub"></p>
+      </div>
+      <div id="secBody"><div class="skel"></div><div class="skel" style="width:70%"></div></div>
+    </div>
+  </div>
+
+  <div class="footbar">
+    <span class="foot-state" id="footState"><i class="dot"></i><span id="footText">就绪</span></span>
+    <div class="foot-actions">
+      <button class="btn" id="btnResetSec" type="button">重置本页</button>
+      <button class="btn primary" id="btnSave" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+/* ============================================================
+   0. 基础工具（esc / apiUrl / save / toast 均照 mcp.html 的写法）
+   ============================================================ */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const IN_HOST = !!(window.chrome && window.chrome.webview);
+function postHost(o) { if (IN_HOST) try { window.chrome.webview.postMessage(o); } catch (_) {} }
+
+/* API 基址：http(s) 打开时同源；file:// 打开时读 ?api=，默认 127.0.0.1:8765 */
+const API = (() => {
+  const q = new URLSearchParams(location.search).get("api");
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    if (!q || q.replace(/\/+$/, "") === location.origin) return "";
+    return q.replace(/\/+$/, "");
+  }
+  return (q || "http://127.0.0.1:8765").replace(/\/+$/, "");
+})();
+function apiUrl(p) { return API + p; }
+
+async function apiGet(p) {
+  const r = await fetch(apiUrl(p), { cache: "no-store" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+
+/* 唯一写入口：所有 POST 都走这里，统一处理 ok / error
+   opts.allowFalseOk=true 时不把 data.ok===false 当失败（/api/weather/city 会返回天气对象，
+   其中 ok 表示"天气是否已取到"，不是"请求是否成功"）。 */
+async function save(path, body, opts) {
+  const o = opts || {};
+  let r;
+  try {
+    r = await fetch(apiUrl(path), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+  } catch (e) {
+    toast("无法连接桌面仪表服务：" + (e && e.message ? e.message : e), true);
+    return { ok: false, data: {} };
+  }
+  let data = {};
+  try { data = await r.json(); } catch (_) {}
+  const badOk = (data.ok === false) && !o.allowFalseOk;
+  if (!r.ok || badOk) {
+    let msg = data.error;
+    if (!msg && Array.isArray(data.rejected) && data.rejected.length) {
+      msg = "被拒绝的键：" + data.rejected.join(", ");
+    }
+    toast(msg || ("保存失败 HTTP " + r.status), true);
+    return { ok: false, data };
+  }
+  if (Array.isArray(data.needs_restart) && data.needs_restart.length) {
+    showRestart(data.needs_restart);
+  }
+  return { ok: true, data };
+}
+
+let toastTimer = 0;
+function toast(msg, isErr) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (isErr ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = "toast" + (isErr ? " err" : ""); }, isErr ? 4200 : 2200);
+}
+
+const RESTART_KEYS = [];
+function showRestart(keys) {
+  keys.forEach((k) => { if (RESTART_KEYS.indexOf(k) < 0) RESTART_KEYS.push(k); });
+  const bar = $("restartBar");
+  bar.innerHTML = "<b>⚠ 以下改动需重启服务生效：</b>" +
+    RESTART_KEYS.map((k) => "<code style='font-family:var(--mono)'>" + esc(k) + "</code>").join("、") +
+    "　（托盘菜单 → 重启采集服务，或运行 stop.bat 后 start.bat）";
+  bar.classList.add("show");
+}
+
+/* 数字夹取 */
+function countLeaves(o) {
+  let n = 0;
+  (function walk(x) {
+    if (x && typeof x === "object") { Object.keys(x).forEach((k) => walk(x[k])); }
+    else n++;
+  })(o);
+  return n;
+}
+function clampNum(v, lo, hi) {
+  let n = parseFloat(v);
+  if (isNaN(n)) n = lo;
+  return Math.max(lo, Math.min(hi, n));
+}
+function fmtSec(s) {
+  s = Math.max(0, Math.round(s || 0));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600),
+        m = Math.floor((s % 3600) / 60), ss = s % 60;
+  const out = [];
+  if (d) out.push(d + " 天");
+  if (h) out.push(h + " 小时");
+  if (m) out.push(m + " 分");
+  out.push(ss + " 秒");
+  return out.join(" ");
+}
+
+/* ============================================================
+   1. 全局状态
+   ============================================================ */
+const APP = {
+  sec: "appearance",
+  loaded: {},        // 分区 -> 是否已拉过数据
+  data: {},          // 分区 -> 服务端返回缓存
+  pend: {},          // 分区 -> 待保存载荷
+  dirty: {},         // 分区 -> bool
+  dirtyCount: {},    // 分区 -> 无键路径的改动条数（布局顺序/启用等）
+  dirtyLabels: {},   // 分区 -> 该类改动的说明
+  host: { mode: "", theme: "", scale: 1, opacity: 0.85, locked: false, autostart: false },
+  layoutMode: "portrait",
+  openAgent: "",     // 当前展开的 Agent id
+  openVoice: "",     // 当前展开的语音 Agent id
+  // 本页真正动过哪些模块（id -> true），以及是否动过顺序（__order）。
+  // 保存布局时只提交这些，其余字段取服务端最新值，避免用旧快照覆盖别处的改动。
+  touched: {},
+};
+
+/* 模块注册表（与 docs/settings-api.md §3 的模块 id 一致） */
+const MODULES = [
+  { id: "hero",      label: "顶栏 Hero",       desc: "时钟 / 日期 / 天气 / 快捷栏",        w: 12, h: 14 },
+  { id: "kpi",       label: "KPI 圆环",        desc: "CPU / 内存 / 显卡三个圆环",          w: 12, h: 11 },
+  { id: "waves",     label: "三联波形",        desc: "CPU / 内存 / 网络曲线",              w: 12, h: 9  },
+  { id: "sensors",   label: "风扇与温度",      desc: "风扇转速 / 主板与硬盘温度",          w: 6,  h: 12 },
+  { id: "io",        label: "网络与磁盘 I/O",  desc: "实时上下行与磁盘读写",               w: 6,  h: 12 },
+  { id: "vram",      label: "显存 Top5",       desc: "按显存占用的进程排行",               w: 6,  h: 10 },
+  { id: "cputop",    label: "CPU Top5",        desc: "按 CPU 占用的进程排行",              w: 6,  h: 10 },
+  { id: "agents",    label: "Agent 看板",      desc: "多 Agent 会话与状态",                w: 7,  h: 40 },
+  { id: "notes",     label: "桌面便签",        desc: "随手记与待办",                       w: 5,  h: 40 },
+  { id: "mcp",       label: "MCP 星座图与消息流", desc: "星轨图 + 互通消息",               w: 12, h: 22 },
+  { id: "prompts",   label: "常用 Prompt",     desc: "一键复制提示词",                     w: 6,  h: 18 },
+  { id: "clipboard", label: "剪贴板历史",      desc: "最近复制的内容",                     w: 6,  h: 18 },
+];
+const MODULE_IDS = MODULES.map((m) => m.id);
+
+/* 分区定义 */
+const SECTIONS = [
+  { id: "appearance", icon: "◐", label: "外观",        title: "外观与主题",
+    sub: "主题配色、背景透明度、点击穿透与开机自启。改动即时生效（宿主内）。" },
+  { id: "layout",     icon: "▤", label: "布局与模块",  title: "布局与模块",
+    sub: "12 个模块的启用、顺序与尺寸；竖屏与横屏各存一套，互不影响。" },
+  { id: "window",     icon: "▣", label: "窗口与缩放",  title: "窗口与缩放",
+    sub: "连续缩放 60%~200%、窗口形态。显示器与角落由宿主托盘菜单管理。" },
+  { id: "agents",     icon: "◉", label: "Agent 与角色", title: "Agent 与角色",
+    sub: "扫描本机客户端一键接入、添加自定义 Agent，并为每个 Agent 编辑立绘与气泡文案。" },
+  { id: "voice",      icon: "♪", label: "语音",        title: "语音播报",
+    sub: "全局播报模式与音量；按 Agent × 语言 × 动作管理语音素材与首选文件。" },
+  { id: "hardware",   icon: "⚙", label: "硬件采集",    title: "硬件采集",
+    sub: "采集间隔、进程条数与全部告警阈值。热生效，无需重启。" },
+  { id: "weather",    icon: "☀", label: "天气",        title: "天气",
+    sub: "城市留空则按 IP 自动定位。失败会自动指数退避重试。" },
+  { id: "messaging",  icon: "⇄", label: "消息与 MCP",  title: "消息与 MCP",
+    sub: "跨 Agent 互通的全部开关，以及 MCP 一键接入管理入口。" },
+  { id: "advanced",   icon: "✦", label: "高级",        title: "高级",
+    sub: "性能档、空转降频、运行时信息与默认布局恢复。" },
+];
+
+/* ============================================================
+   2. 脏标记 / 底部操作条
+   ============================================================ */
+function pend(sec) {
+  if (!APP.pend[sec]) APP.pend[sec] = {};
+  return APP.pend[sec];
+}
+function setDeep(obj, path, val) {
+  const parts = String(path).split(".");
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (typeof cur[parts[i]] !== "object" || cur[parts[i]] === null) cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = val;
+  return obj;
+}
+function markDirty(sec, path, val) {
+  if (path) setDeep(pend(sec), path, val);
+  APP.dirty[sec] = true;
+  renderFoot();
+  const nav = document.querySelector('.nav-item[data-sec="' + sec + '"]');
+  if (nav) nav.classList.add("dirty");
+}
+function clearDirty(sec) {
+  APP.dirty[sec] = false;
+  APP.pend[sec] = {};
+  APP.dirtyCount[sec] = 0;
+  const nav = document.querySelector('.nav-item[data-sec="' + sec + '"]');
+  if (nav) nav.classList.remove("dirty");
+  renderFoot();
+}
+/* 分区整体脏标记（布局的顺序/启用这类没有「键路径」的改动走这里） */
+function markDirtyWhole(sec, label) {
+  APP.dirty[sec] = true;
+  APP.dirtyCount[sec] = (APP.dirtyCount[sec] || 0) + 1;
+  APP.dirtyLabels[sec] = label || "";
+  renderFoot();
+  const nav = document.querySelector('.nav-item[data-sec="' + sec + '"]');
+  if (nav) nav.classList.add("dirty");
+}
+function renderFoot() {
+  const sec = APP.sec;
+  const dirty = !!APP.dirty[sec];
+  const el = $("footState");
+  el.classList.toggle("dirty", dirty);
+  const leaves = dirty ? countLeaves(APP.pend[sec] || {}) : 0;
+  const whole = dirty ? (APP.dirtyCount[sec] || 0) : 0;
+  const n = leaves + whole;
+  $("footText").textContent = dirty
+    ? ("未保存 · " + n + " 项改动" + (whole && !leaves ? "（" + (APP.dirtyLabels[sec] || "布局") + "）" : ""))
+    : (IMMEDIATE.has(sec) ? "本分区改动即时生效" : "就绪");
+  $("btnSave").disabled = !dirty;
+}
+/* 这些分区的改动直接发出去，不需要批量保存 */
+const IMMEDIATE = new Set(["appearance", "window", "voice", "weather"]);
+
+/* 分区内事件用「一次性委托」：paintSec 只改 #secBody 的 innerHTML，
+   监听器挂在 #secBody 上只绑一次，避免每次重绘叠加监听器。
+   SEC_EV[type][sec] = [handler, ...]，每次 paintSec 前清空再重新登记。 */
+const SEC_EV = { click: {}, change: {}, input: {} };
+function onSec(sec, type, fn) {
+  if (!SEC_EV[type][sec]) SEC_EV[type][sec] = [];
+  SEC_EV[type][sec].push(fn);
+}
+function clearSecEv(sec) {
+  ["click", "change", "input"].forEach((t) => { delete SEC_EV[t][sec]; });
+}
+
+/* ============================================================
+   3. 导航 / 分区切换（懒加载）
+   ============================================================ */
+function buildNav() {
+  $("nav").innerHTML = SECTIONS.map((s) =>
+    '<button class="nav-item" data-sec="' + s.id + '" type="button">' +
+      '<span class="nav-ico">' + s.icon + '</span><span>' + esc(s.label) + '</span>' +
+      '<i class="nav-dot"></i></button>').join("");
+  $("nav").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-sec]");
+    if (b) switchSec(b.dataset.sec);
+  });
+}
+function switchSec(id) {
+  const s = SECTIONS.find((x) => x.id === id) || SECTIONS[0];
+  APP.sec = s.id;
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.sec === s.id);
+  });
+  $("secTitle").textContent = s.title;
+  $("secSub").textContent = s.sub;
+  renderFoot();
+  const host = $("secBody");
+  if (!APP.loaded[s.id]) {
+    host.innerHTML = '<div class="skel"></div><div class="skel" style="width:64%"></div><div class="skel" style="width:80%"></div>';
+    loadSec(s.id).then(() => paintSec(s.id)).catch((e) => {
+      host.innerHTML = '<div class="card"><div class="card-title">加载失败</div>' +
+        '<p class="card-note">' + esc(e && e.message ? e.message : String(e)) + '</p>' +
+        '<p class="hint">请确认 server.py 正在运行，且该接口已按 docs/settings-api.md 实现。</p></div>';
+    });
+  } else {
+    paintSec(s.id);
+  }
+}
+function loadSec(id) {
+  switch (id) {
+    case "appearance": return Promise.resolve(APP.loaded[id] = true);
+    case "window":     return Promise.resolve(APP.loaded[id] = true);
+    case "layout":
+      return apiGet("/api/ui/state").then((d) => { APP.data.layout = d; APP.loaded[id] = true; });
+    case "agents":
+      return Promise.all([
+        apiGet("/api/agents/catalog").catch(() => ({ ok: false, agents: [] })),
+        apiGet("/avatars/manifest.json").catch(() => null),
+      ]).then(([cat, man]) => {
+        APP.data.catalog = cat || {};
+        APP.data.manifest = man || { characters: {} };
+        APP.loaded[id] = true;
+      });
+    case "voice":
+      return Promise.all([
+        apiGet("/api/sounds").catch(() => ({ ok: false, clients: {}, langs: [] })),
+        apiGet("/api/sounds/prefs").catch(() => ({ ok: false, prefs: {} })),
+        APP.data.catalog ? Promise.resolve(APP.data.catalog) : apiGet("/api/agents/catalog").catch(() => ({ agents: [] })),
+      ]).then(([snd, pre, cat]) => {
+        APP.data.sounds = snd || {};
+        APP.data.prefs = (pre && pre.prefs) || (snd && snd.prefs) || {};
+        APP.data.catalog = cat || { agents: [] };
+        APP.loaded[id] = true;
+      });
+    case "hardware":
+    case "messaging":
+    case "advanced":
+      return getSettings().then(() => { APP.loaded[id] = true; });
+    case "weather":
+      return apiGet("/api/weather").then((d) => { APP.data.weather = d; APP.loaded[id] = true; });
+    default: return Promise.resolve(APP.loaded[id] = true);
+  }
+}
+let settingsPromise = null;
+function getSettings() {
+  if (APP.data.settings) return Promise.resolve(APP.data.settings);
+  if (settingsPromise) return settingsPromise;
+  settingsPromise = apiGet("/api/settings").then((d) => {
+    APP.data.settings = d || {};
+    settingsPromise = null;
+    return APP.data.settings;
+  }).catch((e) => { settingsPromise = null; throw e; });
+  return settingsPromise;
+}
+function paintSec(id) {
+  clearSecEv(id);
+  const host = $("secBody");
+  switch (id) {
+    case "appearance": host.innerHTML = htmlAppearance(); bindAppearance(); break;
+    case "layout":     host.innerHTML = htmlLayout();     bindLayout();     break;
+    case "window":     host.innerHTML = htmlWindow();     bindWindow();     break;
+    case "agents":     host.innerHTML = htmlAgents();     bindAgents();     break;
+    case "voice":      host.innerHTML = htmlVoice();      bindVoice();      break;
+    case "hardware":   host.innerHTML = htmlHardware();   bindHardware();   break;
+    case "weather":    host.innerHTML = htmlWeather();    bindWeather();    break;
+    case "messaging":  host.innerHTML = htmlMessaging();  bindMessaging();  break;
+    case "advanced":   host.innerHTML = htmlAdvanced();   bindAdvanced();   break;
+  }
+  renderFoot();
+  syncHostUi();
+}
+
+/* ============================================================
+   4. 外观
+   ============================================================ */
+const THEMES = [
+  { id: "dark",    name: "深空暗色", desc: "默认 · 低亮护眼", chip: "#0f131a" },
+  { id: "frost",   name: "磨砂浅灰", desc: "明亮环境",       chip: "#eef2f7" },
+  { id: "cyber",   name: "赛博靛蓝", desc: "高对比霓虹",     chip: "#11234a" },
+  { id: "minimal", name: "极简悬浮", desc: "去装饰 · 最省电", chip: "linear-gradient(135deg,#181d24,#444d58)" },
+];
+const HOST_HINT = IN_HOST ? "" :
+  '<p class="hint warn">当前不在桌面宿主的 WebView2 内，主题/透明度/锁定/自启只能写入本地记录，' +
+  '实际效果仅在宿主内生效。</p>';
+
+function htmlAppearance() {
+  const h = APP.host;
+  const theme = h.theme || localStorage.getItem("dd_theme") || "dark";
+  const op = Math.round((h.opacity || parseFloat(localStorage.getItem("dd_opacity") || "0.85")) * 100);
+  const locked = !!h.locked;
+  const auto = !!h.autostart;
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">主题配色</div>' +
+    '<p class="card-note">四套内置主题，切换后立刻推给宿主并写入 widget-host.json。</p>' +
+    '<div class="theme-grid" id="themeGrid">' +
+      THEMES.map((t) =>
+        '<button class="theme-sw' + (t.id === theme ? " active" : "") + '" data-theme="' + t.id + '" type="button">' +
+          '<div class="theme-chip" style="background:' + t.chip + '"></div>' +
+          '<div class="theme-name">' + esc(t.name) + '</div>' +
+          '<div class="theme-desc">' + esc(t.desc) + '</div>' +
+        '</button>').join("") +
+    '</div>' +
+  '</div>' +
+
+  '<div class="card">' +
+    '<div class="card-title">背景透明度</div>' +
+    '<p class="card-note">15% 近乎全透明（仍可点击），100% 完全不透明。</p>' +
+    '<div class="fld"><div class="fld-label">透明度</div><div class="fld-ctl">' +
+      '<input type="range" id="opRange" min="15" max="100" step="1" value="' + op + '">' +
+      '<span class="val" id="opVal">' + op + '%</span>' +
+    '</div></div>' +
+  '</div>' +
+
+  '<div class="card">' +
+    '<div class="card-title">行为</div>' +
+    '<div class="fld"><div class="fld-label">锁定位置<small>开启后鼠标点击穿透，只能从托盘解锁</small></div>' +
+      '<div class="fld-ctl"><input type="checkbox" id="ckLock"' + (locked ? " checked" : "") + '>' +
+      '<span class="hint">对应宿主的「锁定位置（点击穿透）」</span></div></div>' +
+    '<div class="fld"><div class="fld-label">开机自启动<small>写入当前用户启动项</small></div>' +
+      '<div class="fld-ctl"><input type="checkbox" id="ckAuto"' + (auto ? " checked" : "") + '>' +
+      '<span class="hint" id="autoHint">与托盘菜单的开关保持同一状态</span></div></div>' +
+    '<div class="fld"><div class="fld-label">自动启动采集服务<small>宿主启动时若 8765 未监听则拉起 server.py</small></div>' +
+      '<div class="fld-ctl"><span class="hint">该开关由 widget-host.json 的 ' +
+      '<code style="font-family:var(--mono)">auto_start_service</code> 控制，需在宿主命令行 ' +
+      '<code style="font-family:var(--mono)">--nostart</code> 或配置文件中调整（当前宿主未开放对应消息类型）。</span></div></div>' +
+    HOST_HINT +
+  '</div>';
+}
+function bindAppearance() {
+  const grid = $("themeGrid");
+  if (grid) grid.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-theme]");
+    if (!b) return;
+    const th = b.dataset.theme;
+    grid.querySelectorAll(".theme-sw").forEach((x) => x.classList.toggle("active", x === b));
+    APP.host.theme = th;
+    localStorage.setItem("dd_theme", th);
+    if (IN_HOST) postHost({ type: "set_theme", theme: th });
+    else { persistUrl({ theme: th }); toast("已记录主题（仅在宿主内生效）", false); }
+  });
+  const op = $("opRange");
+  if (op) {
+    op.addEventListener("input", () => { $("opVal").textContent = op.value + "%"; });
+    op.addEventListener("change", () => {
+      const a = clampNum(op.value, 15, 100) / 100;
+      APP.host.opacity = a;
+      localStorage.setItem("dd_opacity", String(a));
+      if (IN_HOST) postHost({ type: "set_opacity", opacity: a });
+      else { persistUrl({ opacity: op.value }); toast("已记录透明度（仅在宿主内生效）", false); }
+    });
+  }
+  const ckLock = $("ckLock");
+  if (ckLock) ckLock.addEventListener("change", () => {
+    APP.host.locked = ckLock.checked;
+    if (IN_HOST) postHost({ type: "toggle_lock" });
+    else { persistUrl({ locked: ckLock.checked ? 1 : 0 }); toast("已记录锁定状态（仅在宿主内生效）", false); }
+  });
+  const ckAuto = $("ckAuto");
+  if (ckAuto) ckAuto.addEventListener("change", () => {
+    APP.host.autostart = ckAuto.checked;
+    if (IN_HOST) postHost({ type: "set_autostart", enabled: ckAuto.checked });
+    else { persistUrl({ autostart: ckAuto.checked ? 1 : 0 }); toast("已记录自启状态（仅在宿主内生效）", false); }
+  });
+}
+/* 浏览器环境的退化：把状态写进 URL 参数，刷新后仍在 */
+function persistUrl(obj) {
+  try {
+    const u = new URL(location.href);
+    Object.keys(obj).forEach((k) => u.searchParams.set(k, String(obj[k])));
+    history.replaceState(null, "", u.toString());
+  } catch (_) {}
+}
+
+/* ============================================================
+   5. 布局与模块
+   ============================================================ */
+function defaultLayout() {
+  const order = MODULE_IDS.slice();
+  const mods = {};
+  MODULES.forEach((m) => { mods[m.id] = { enabled: true, w: m.w, h: m.h }; });
+  return { order: order, mods: mods };
+}
+function normLayout(lay) {
+  const d = defaultLayout();
+  if (!lay || typeof lay !== "object") return d;
+  const out = { order: [], mods: {} };
+  const seen = {};
+  (Array.isArray(lay.order) ? lay.order : []).forEach((id) => {
+    if (MODULE_IDS.indexOf(id) >= 0 && !seen[id]) { seen[id] = 1; out.order.push(id); }
+  });
+  MODULE_IDS.forEach((id) => { if (!seen[id]) out.order.push(id); });
+  MODULE_IDS.forEach((id) => {
+    const src = (lay.mods && lay.mods[id]) || {};
+    out.mods[id] = {
+      enabled: src.enabled !== false,
+      w: clampNum(src.w == null ? d.mods[id].w : src.w, 1, 12),
+      h: clampNum(src.h == null ? d.mods[id].h : src.h, 4, 80),
+    };
+  });
+  return out;
+}
+function curLayout() {
+  const L = APP.data.layout || {};
+  const layouts = L.layouts || {};
+  if (!APP.data.lay) APP.data.lay = {};
+  const mode = APP.layoutMode;
+  if (!APP.data.lay[mode]) APP.data.lay[mode] = normLayout(layouts[mode]);
+  return APP.data.lay[mode];
+}
+function htmlLayout() {
+  const L = APP.data.layout || {};
+  const hasState = !!(L && L.layouts);
+  const lay = curLayout();
+  const rows = lay.order.map((id, i) => {
+    const m = MODULES.find((x) => x.id === id) || { label: id, desc: "" };
+    const s = lay.mods[id];
+    return '<div class="mod-row' + (s.enabled ? "" : " off") + '" data-id="' + esc(id) + '">' +
+      '<span class="mod-idx">' + (i + 1) + '</span>' +
+      '<input type="checkbox" data-role="en"' + (s.enabled ? " checked" : "") + '>' +
+      '<div class="mod-main">' +
+        '<div class="mod-name">' + esc(m.label) + '<span class="badge">' + esc(id) + '</span></div>' +
+        '<div class="mod-desc">' + esc(m.desc) + '</div>' +
+      '</div>' +
+      '<div class="mod-wh">w<input type="range" min="1" max="12" step="1" value="' + s.w + '" data-role="w">' +
+        '<input type="number" min="1" max="12" step="1" value="' + s.w + '" data-role="wn">' +
+        'h<input type="number" min="4" max="80" step="1" value="' + s.h + '" data-role="h">' +
+      '</div>' +
+      '<div class="mod-move">' +
+        '<button type="button" data-role="up" title="上移"' + (i === 0 ? " disabled" : "") + '>▲</button>' +
+        '<button type="button" data-role="down" title="下移"' + (i === lay.order.length - 1 ? " disabled" : "") + '>▼</button>' +
+      '</div>' +
+    '</div>';
+  }).join("");
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">布局模式</div>' +
+    '<p class="card-note">竖屏与横屏各存一套布局，切换后分别编辑、分别保存。</p>' +
+    '<div class="fld"><div class="fld-label">当前编辑</div><div class="fld-ctl">' +
+      '<div class="seg" id="segMode">' +
+        '<button type="button" data-mode="portrait"' + (APP.layoutMode === "portrait" ? ' class="active"' : "") + '>竖屏 portrait</button>' +
+        '<button type="button" data-mode="landscape"' + (APP.layoutMode === "landscape" ? ' class="active"' : "") + '>横屏 landscape</button>' +
+      '</div>' +
+      (hasState ? '' : '<span class="hint warn">/api/ui/state 未返回 layouts，正在用内置默认值</span>') +
+    '</div></div>' +
+  '</div>' +
+
+  '<div class="card">' +
+    '<div class="card-title">模块顺序与尺寸<span class="badge">' + lay.order.length + ' 个</span></div>' +
+    '<p class="card-note">w = 12 列网格跨列数（1~12），h = 行高单位（4~80，1 单位 = 4px）。' +
+    '用 ▲▼ 调整顺序；关闭的模块在墙上不渲染。</p>' +
+    '<div id="modList">' + rows + '</div>' +
+    '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">' +
+      '<button class="btn" id="btnLayAllOn" type="button">全部启用</button>' +
+      '<button class="btn" id="btnLayRestore" type="button">恢复默认</button>' +
+    '</div>' +
+  '</div>';
+}
+function bindLayout() {
+  const seg = $("segMode");
+  if (seg) seg.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-mode]");
+    if (!b || b.dataset.mode === APP.layoutMode) return;
+    APP.layoutMode = b.dataset.mode;
+    paintSec("layout");
+  });
+
+  const list = $("modList");
+  if (list) {
+    const lay = curLayout();
+    if (!APP.touched.layout) APP.touched.layout = {};
+    const touchMod = (id) => { APP.touched.layout[id] = true; };
+    const touch = (label) => { markDirtyWhole("layout", label || "模块顺序 / 启用状态"); };
+
+    list.addEventListener("input", (ev) => {
+      const row = ev.target.closest("[data-id]");
+      if (!row) return;
+      const id = row.dataset.id, role = ev.target.dataset.role;
+      if (role === "w") {
+        lay.mods[id].w = clampNum(ev.target.value, 1, 12);
+        const wn = row.querySelector('[data-role="wn"]');
+        if (wn) wn.value = lay.mods[id].w;
+        touchMod(id);
+        touch();
+      }
+    });
+    list.addEventListener("change", (ev) => {
+      const row = ev.target.closest("[data-id]");
+      if (!row) return;
+      const id = row.dataset.id, role = ev.target.dataset.role;
+      if (role === "en") {
+        lay.mods[id].enabled = ev.target.checked;
+        row.classList.toggle("off", !ev.target.checked);
+        touchMod(id);
+        touch();
+      } else if (role === "w" || role === "wn") {
+        lay.mods[id].w = clampNum(ev.target.value, 1, 12);
+        const w = row.querySelector('[data-role="w"]'), wn = row.querySelector('[data-role="wn"]');
+        if (w) w.value = lay.mods[id].w;
+        if (wn) wn.value = lay.mods[id].w;
+        touchMod(id);
+        touch();
+      } else if (role === "h") {
+        lay.mods[id].h = clampNum(ev.target.value, 4, 80);
+        ev.target.value = lay.mods[id].h;
+        touchMod(id);
+        touch();
+      }
+    });
+    list.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-role]");
+      if (!b) return;
+      const role = b.dataset.role;
+      if (role !== "up" && role !== "down") return;
+      const row = b.closest("[data-id]");
+      const id = row.dataset.id;
+      const i = lay.order.indexOf(id);
+      const j = role === "up" ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= lay.order.length) return;
+      lay.order.splice(i, 1);
+      lay.order.splice(j, 0, id);
+      APP.touched.layout.__order = true;
+      markDirtyWhole("layout", "模块顺序");
+      paintSec("layout");
+    });
+  }
+  const allOn = $("btnLayAllOn");
+  if (allOn) allOn.addEventListener("click", () => {
+    const lay = curLayout();
+    MODULE_IDS.forEach((id) => {
+      lay.mods[id].enabled = true;
+      APP.touched.layout[id] = true;
+    });
+    markDirtyWhole("layout", "全部启用");
+    paintSec("layout");
+  });
+  const restore = $("btnLayRestore");
+  if (restore) restore.addEventListener("click", () => {
+    if (!confirm("把「" + (APP.layoutMode === "portrait" ? "竖屏" : "横屏") + "」的模块顺序与尺寸恢复为默认值？\n（点保存后才真正写入）")) return;
+    APP.data.lay[APP.layoutMode] = defaultLayout();
+    MODULE_IDS.forEach((id) => { APP.touched.layout[id] = true; });
+    APP.touched.layout.__order = true;
+    markDirtyWhole("layout", "恢复默认");
+    paintSec("layout");
+  });
+}
+
+/* ============================================================
+   6. 窗口与缩放
+   ============================================================ */
+const MODES = [
+  { id: "card",      name: "紧凑卡片" },
+  { id: "pill",      name: "迷你胶囊" },
+  { id: "portrait",  name: "竖屏壁挂" },
+  { id: "landscape", name: "横屏壁挂" },
+];
+function htmlWindow() {
+  const h = APP.host;
+  const sc = clampNum(h.scale || parseFloat(localStorage.getItem("dd_scale") || "1"), 0.6, 2.0);
+  const mode = h.mode || localStorage.getItem("dd_mode") || "card";
+  const noBridge = '<p class="hint warn">宿主的 web message 桥没有 set_monitor / set_corner 消息类型，' +
+    '本页不做臆造，请用<b>托盘菜单 → 换到下一块屏 / 吸附到下一角落</b>调整。</p>';
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">缩放</div>' +
+    '<p class="card-note">0.60 ~ 2.00 连续可调，步进 0.05。拖动时实时预览，松手才写入宿主配置。</p>' +
+    '<div class="fld"><div class="fld-label">缩放比例</div><div class="fld-ctl">' +
+      '<input type="range" id="scRange" min="0.6" max="2" step="0.05" value="' + sc + '">' +
+      '<span class="val" id="scVal">' + Math.round(sc * 100) + '%</span>' +
+      '<button class="btn tiny" data-sc="0.75" type="button">75%</button>' +
+      '<button class="btn tiny" data-sc="0.85" type="button">85%</button>' +
+      '<button class="btn tiny" data-sc="1" type="button">100%</button>' +
+      '<button class="btn tiny" data-sc="1.2" type="button">120%</button>' +
+      '<button class="btn tiny" data-sc="1.45" type="button">145%</button>' +
+    '</div></div>' +
+  '</div>' +
+
+  '<div class="card">' +
+    '<div class="card-title">窗口形态</div>' +
+    '<p class="card-note">卡片 ↔ 胶囊只切前端形态；壁挂（portrait/landscape）会按屏幕重算尺寸并重载界面。</p>' +
+    '<div class="fld"><div class="fld-label">形态</div><div class="fld-ctl">' +
+      '<div class="seg" id="segShape">' +
+        MODES.map((m) => '<button type="button" data-shape="' + m.id + '"' +
+          (m.id === mode ? ' class="active"' : "") + '>' + esc(m.name) + '</button>').join("") +
+      '</div>' +
+    '</div></div>' +
+  '</div>' +
+
+  '<div class="card">' +
+    '<div class="card-title">显示器与角落</div>' +
+    noBridge +
+    '<div class="fld"><div class="fld-label">显示器</div><div class="fld-ctl">' +
+      '<select id="selMonitor" disabled><option>显示器 1（当前）</option></select>' +
+      '<span class="hint">多屏顺序与系统显示设置一致</span>' +
+    '</div></div>' +
+    '<div class="fld"><div class="fld-label">吸附角落</div><div class="fld-ctl">' +
+      '<select id="selCorner" disabled>' +
+        '<option value="tl">左上 tl</option><option value="tr">右上 tr</option>' +
+        '<option value="bl">左下 bl</option><option value="br">右下 br</option>' +
+      '</select>' +
+      '<span class="hint">当前由宿主托盘菜单控制</span>' +
+    '</div></div>' +
+    HOST_HINT +
+  '</div>';
+}
+function bindWindow() {
+  const r = $("scRange");
+  if (r) {
+    r.addEventListener("input", () => {
+      const v = clampScaleLocal(parseFloat(r.value));
+      $("scVal").textContent = Math.round(v * 100) + "%";
+      applyScaleToHost(v, false);
+    });
+    r.addEventListener("change", () => {
+      const v = clampScaleLocal(parseFloat(r.value));
+      applyScaleToHost(v, true);
+    });
+  }
+  const seg = $("segShape");
+  if (seg) seg.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-shape]");
+    if (!b) return;
+    seg.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+    const mode = b.dataset.shape;
+    APP.host.mode = mode;
+    localStorage.setItem("dd_mode", mode);
+    if (IN_HOST) postHost({ type: "set_mode", mode: mode });
+    else { persistUrl({ mode: mode }); toast("已记录形态（仅在宿主内生效）", false); }
+  });
+  document.querySelectorAll("[data-sc]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const v = clampScaleLocal(parseFloat(b.dataset.sc));
+      if ($("scRange")) $("scRange").value = String(v);
+      if ($("scVal")) $("scVal").textContent = Math.round(v * 100) + "%";
+      applyScaleToHost(v, true);
+    });
+  });
+  const corner = $("selCorner");
+  if (corner && APP.host.corner) corner.value = APP.host.corner;
+}
+function clampScaleLocal(v) {
+  let x = Math.round((parseFloat(v) || 1) / 0.05) * 0.05;
+  x = Math.max(0.6, Math.min(2.0, x));
+  return Math.round(x * 100) / 100;
+}
+function applyScaleToHost(v, commit) {
+  APP.host.scale = v;
+  localStorage.setItem("dd_scale", String(v));
+  if (!IN_HOST) { if (commit) { persistUrl({ scale: v }); toast("已记录缩放（仅在宿主内生效）", false); } return; }
+  if (commit) postHost({ type: "set_scale", scale: v });
+}
+
+/* ============================================================
+   7. Agent 与角色
+   ============================================================ */
+const BRAND = {
+  claude: { color: "#e88c5a", icon: "claude.png" },
+  antigravity: { color: "#5cb8ff", icon: "antigravity.png" },
+  codex: { color: "#50c896", icon: "codex.png", tone: "inv-dark" },
+  deepseek: { color: "#8b92ff", icon: "deepseek.png" },
+  cursor: { color: "#7cc4fa", icon: "cursor.png" },
+  trae: { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  "trae-cn": { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  workbuddy: { color: "#f472b6", icon: "workbuddy.png" },
+  codebuddy: { color: "#60a5fa", icon: "codebuddy.png" },
+  zcode: { color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
+  qoder: { color: "#38bdf8", icon: "qoder-dark.png" },
+  kimi: { color: "#60a5fa", icon: "kimi.png" },
+  pi: { color: "#fb923c", icon: "pi.png", tone: "inv-dark" },
+  opencode: { color: "#34d399", icon: "opencode-dark.png" },
+  doubao: { color: "#45c7d4", icon: "doubao.png" },
+  qwen: { color: "#7c8cff", icon: "qwen.png" },
+};
+const BUBBLE_KEYS = [
+  { k: "working", label: "working · 工作中" },
+  { k: "waiting", label: "waiting · 等待确认" },
+  { k: "review",  label: "review · 待验收" },
+  { k: "stuck",   label: "stuck · 疑似卡住" },
+  { k: "error",   label: "error · 异常" },
+  { k: "idle",    label: "idle · 待命" },
+];
+function agentIconHtml(a) {
+  const b = BRAND[a.id] || {};
+  const color = a.color || b.color || "#909cab";
+  const icon = a.icon || b.icon || "";
+  const tone = b.tone ? " " + b.tone : "";
+  if (icon) {
+    /* 契约里 icon 有两种写法："claude.png" 与 "icons/mytool.png"，都要能拼对 */
+    const src = icon.indexOf("/") >= 0 ? "/" + icon.replace(/^\/+/, "") : "/icons/" + icon;
+    return '<span class="ag-ico" style="background:' + esc(color) + '22;border-color:' + esc(color) + '55">' +
+      '<img class="' + (tone ? "inv-dark" : "") + '" src="' + esc(apiUrl(src)) +
+      '" alt="' + esc(a.id) + '" onerror="this.style.display=\'none\'"></span>';
+  }
+  return '<span class="ag-ico" style="background:' + esc(color) + '22;border-color:' + esc(color) + '55;color:' +
+    esc(color) + '">' + esc((a.short || a.id || "?").slice(0, 2).toUpperCase()) + '</span>';
+}
+function manifestChar(id) {
+  const man = APP.data.manifest || {};
+  return (man.characters && man.characters[id]) || null;
+}
+function htmlAgents() {
+  const cat = APP.data.catalog || {};
+  const list = cat.agents || [];
+  const rows = list.map((a) => {
+    const ch = manifestChar(a.id) || {};
+    const open = APP.openAgent === a.id;
+    const badges = [
+      a.origin === "custom" ? '<span class="badge det">自定义</span>' : '<span class="badge">内置</span>',
+      a.available ? '<span class="badge ok">可用</span>' : '<span class="badge warn">未检测到</span>',
+      '<span class="badge">' + (a.session_count || 0) + ' 会话</span>',
+      a.voice_ready ? '<span class="badge det">有语音</span>' : '',
+      a.cli_dispatch ? '<span class="badge">CLI 派单</span>' : '',
+    ].join("");
+    const shown = a.visible === true;
+    return '<div class="ag-row' + (shown ? '' : ' off') + '" data-id="' + esc(a.id) + '">' +
+      '<div class="ag-head">' + agentIconHtml(a) +
+        '<div class="ag-meta">' +
+          '<div class="ag-name">' + esc(a.label || a.id) + badges + '</div>' +
+          '<div class="ag-sub">id: ' + esc(a.id) + ' · 立绘: ' + esc(a.avatar || "未设置") +
+            (ch.role ? " · " + esc(ch.role) : "") + '</div>' +
+        '</div>' +
+        // 「在看板中显示」：决定这个 Agent 会不会出现在中控墙的角色墙上。
+        // 装了但平时不用的客户端可以关掉，墙上就不会留一张空卡。
+        '<label class="ag-show" title="关闭后不显示在中控墙角色墙上">' +
+          '<input type="checkbox" data-act="visible"' + (shown ? " checked" : "") + '>' +
+          '<span>看板显示</span></label>' +
+        '<button class="btn tiny" data-act="expand" type="button">' + (open ? "收起角色" : "编辑角色") + '</button>' +
+        (a.origin === "custom"
+          ? '<button class="btn tiny danger" data-act="del" type="button">删除</button>'
+          : '') +
+      '</div>' +
+      (open ? '<div class="ag-editor">' + agentEditorHtml(a, ch) + '</div>' : '') +
+    '</div>';
+  }).join("") || '<div class="empty">catalog 为空，请检查 /api/agents/catalog</div>';
+
+  const shownCount = list.filter((a) => a.visible === true).length;
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">Agent 目录<span class="badge">' + list.length + ' 个</span></div>' +
+    '<p class="card-note">内置项来自 agent_bus.CLIENT_SPECS，不可删除；自定义项可编辑与删除。上限 50 个（含内置）。' +
+    '<br>「看板显示」决定该 Agent 是否出现在中控墙的角色墙上：装了但平时不用的客户端关掉即可，' +
+    '墙上就不会留一张空卡。改变即时生效，无需点保存。</p>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">' +
+      '<button class="btn ok" id="btnScan" type="button">扫描本机客户端</button>' +
+      '<button class="btn" id="btnReloadCat" type="button">刷新目录</button>' +
+      '<span class="badge ok" id="visCount">看板显示 ' + shownCount + ' / ' + list.length + '</span>' +
+      '<button class="btn tiny" id="btnVisAvail" type="button">只显示可用</button>' +
+      '<button class="btn tiny" id="btnVisAll" type="button">全部显示</button>' +
+    '</div>' +
+    '<div id="scanBox"></div>' +
+  '</div>' +
+  '<div class="card">' + rows + '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">添加自定义 Agent</div>' +
+    '<p class="card-note">id 必须匹配 ^[a-z][a-z0-9_-]{1,23}$ 且不能与内置 id 冲突；' +
+    'discover.kind 决定扫描方式：jsonl（逐行解析 JSON）/ mtime（只看修改时间）/ none（纯占位）。</p>' +
+    '<div class="fld"><div class="fld-label">id<small>小写字母开头，2~24 位</small></div>' +
+      '<div class="fld-ctl"><input type="text" id="nid" placeholder="mytool" style="max-width:180px"></div></div>' +
+    '<div class="fld"><div class="fld-label">显示名 label</div>' +
+      '<div class="fld-ctl"><input type="text" id="nlabel" placeholder="MyTool" style="max-width:220px"></div></div>' +
+    '<div class="fld"><div class="fld-label">缩写 short</div>' +
+      '<div class="fld-ctl"><input type="text" id="nshort" placeholder="MT" style="max-width:110px"></div></div>' +
+    '<div class="fld"><div class="fld-label">主题色</div>' +
+      '<div class="fld-ctl"><input type="color" id="ncolor" value="#7cc4fa"></div></div>' +
+    '<div class="fld"><div class="fld-label">discover.kind</div><div class="fld-ctl">' +
+      '<select id="nkind"><option value="jsonl">jsonl（逐行解析）</option>' +
+      '<option value="mtime">mtime（只看修改时间）</option>' +
+      '<option value="none">none（纯占位）</option></select></div></div>' +
+    '<div class="fld"><div class="fld-label">discover.paths<small>每行一条，支持 ~ 与 *，最多 8 条</small></div>' +
+      '<div class="fld-ctl"><textarea id="npaths" rows="3" style="width:100%;max-width:420px" ' +
+      'placeholder="~/.mytool/sessions/*.jsonl"></textarea></div></div>' +
+    '<div class="fld"><div class="fld-label">fields.title</div>' +
+      '<div class="fld-ctl"><input type="text" id="nfTitle" placeholder="title" style="max-width:180px"></div></div>' +
+    '<div class="fld"><div class="fld-label">fields.text</div>' +
+      '<div class="fld-ctl"><input type="text" id="nfText" placeholder="message.content" style="max-width:180px"></div></div>' +
+    '<div class="fld"><div class="fld-label">fields.ts</div>' +
+      '<div class="fld-ctl"><input type="text" id="nfTs" placeholder="timestamp" style="max-width:180px"></div></div>' +
+    '<div style="margin-top:10px"><button class="btn ok" id="btnAddAgent" type="button">添加 Agent</button></div>' +
+  '</div>';
+}
+function agentEditorHtml(a, ch) {
+  const pos = String(ch.pos || "50% 50%").split(/\s+/);
+  const px = clampNum((pos[0] || "50").replace("%", ""), 0, 100);
+  const py = clampNum((pos[1] || "50").replace("%", ""), 0, 100);
+  const zoom = clampNum(ch.zoom == null ? 1.25 : ch.zoom, 0.5, 3.0);
+  const accent = /^#[0-9a-fA-F]{6}$/.test(ch.accent || "") ? ch.accent : (a.color || "#5cb8ff");
+  const bubbles = ch.bubbles || {};
+  return '' +
+  '<div class="fld"><div class="fld-label">name<small>角色显示名</small></div>' +
+    '<div class="fld-ctl"><input type="text" data-role="name" value="' + esc(ch.name || a.label || a.id) +
+    '" style="max-width:240px"></div></div>' +
+  '<div class="fld"><div class="fld-label">role<small>一句话身份</small></div>' +
+    '<div class="fld-ctl"><input type="text" data-role="role" value="' + esc(ch.role || "") +
+    '" placeholder="严谨评审官" style="max-width:240px"></div></div>' +
+  '<div class="fld"><div class="fld-label">accent<small>强调色 #rrggbb</small></div>' +
+    '<div class="fld-ctl"><input type="color" data-role="accent" value="' + esc(accent) + '">' +
+    '<span class="hint">用于立绘描边、气泡高亮与星轨节点</span></div></div>' +
+  '<div class="fld"><div class="fld-label">pos<small>object-position 的 x% y%</small></div>' +
+    '<div class="fld-ctl">x<input type="number" data-role="posx" min="0" max="100" step="1" value="' + px + '">' +
+    'y<input type="number" data-role="posy" min="0" max="100" step="1" value="' + py + '">' +
+    '<span class="hint">0 = 顶部/左侧，100 = 底部/右侧</span></div></div>' +
+  '<div class="fld"><div class="fld-label">zoom<small>0.5 ~ 3.0</small></div><div class="fld-ctl">' +
+    '<input type="range" data-role="zoomR" min="0.5" max="3" step="0.02" value="' + zoom + '">' +
+    '<span class="val" data-role="zoomV">' + zoom.toFixed(2) + 'x</span></div></div>' +
+  '<div class="fld"><div class="fld-label">立绘<small>png / jpg / webp，≤ 4 MB</small></div><div class="fld-ctl">' +
+    '<span class="hint" data-role="avName">' + esc(ch.avatar || a.avatar || "未设置") + '</span>' +
+    '<label class="uploader"><button class="btn tiny" type="button">选择图片上传</button>' +
+    '<input type="file" accept=".png,.jpg,.jpeg,.webp" data-role="avatarFile"></label>' +
+  '</div></div>' +
+  '<div class="fld" style="display:block"><div class="fld-label" style="width:auto;margin-bottom:7px">' +
+    '状态气泡文案（6 个状态）</div>' +
+    '<div class="bub-grid">' + BUBBLE_KEYS.map((b) =>
+      '<div class="bub-item"><label>' + esc(b.label) + '</label>' +
+      '<input type="text" data-bub="' + b.k + '" value="' + esc(bubbles[b.k] || "") + '"></div>').join("") +
+    '</div></div>' +
+  '<div style="margin-top:9px"><button class="btn primary" data-act="saveRole" type="button">保存角色设置</button>' +
+    '<span class="hint" style="margin-left:8px">写入 avatars/manifest.json</span></div>';
+}
+function updateVisCount() {
+  const el = $("visCount");
+  if (!el) return;
+  const list = (APP.data.catalog && APP.data.catalog.agents) || [];
+  const shown = list.filter((a) => a.visible === true).length;
+  el.textContent = "看板显示 " + shown + " / " + list.length;
+}
+
+function bindAgents() {
+  const box = $("secBody");
+
+  // 「在看板显示」开关：即时写入 ui_state.json，立即对中控墙生效，不走保存流程
+  onSec("agents", "change", async (ev) => {
+    const cb = ev.target.closest('[data-act="visible"]');
+    if (!cb) return;
+    const row = cb.closest(".ag-row");
+    const id = row.dataset.id;
+    cb.disabled = true;
+    const patch = {};
+    patch[id] = cb.checked;
+    const r = await save("/api/ui/state", { agents: { visible: patch } });
+    cb.disabled = false;
+    if (r.ok) {
+      const a = (APP.data.catalog.agents || []).find((x) => x.id === id);
+      if (a) a.visible = cb.checked;
+      row.classList.toggle("off", !cb.checked);
+      updateVisCount();
+      toast((cb.checked ? "已显示 " : "已隐藏 ") + id + "（看板立即生效）", false);
+    } else {
+      cb.checked = !cb.checked;
+    }
+  });
+
+  onSec("agents", "click", async (ev) => {
+    const b = ev.target.closest("[data-act]");
+    if (!b) return;
+    const act = b.dataset.act;
+
+    // 「只显示可用」/「全部显示」：批量设置看板显示
+    if (act === "visAvail" || act === "visAll") {
+      const patch = {};
+      (APP.data.catalog.agents || []).forEach((a) => {
+        patch[a.id] = act === "visAll" ? true : !!(a.available || a.origin === "custom");
+      });
+      b.disabled = true;
+      const r = await save("/api/ui/state", { agents: { visible: patch } });
+      b.disabled = false;
+      if (r.ok) {
+        (APP.data.catalog.agents || []).forEach((a) => { a.visible = !!patch[a.id]; });
+        paintSec("agents");
+        toast(act === "visAll" ? "已让全部 Agent 显示在看板上" : "只显示可用的 Agent", false);
+      }
+      return;
+    }
+
+    if (act === "expand") {
+      const row = b.closest(".ag-row");
+      const id = row.dataset.id;
+      APP.openAgent = APP.openAgent === id ? "" : id;
+      paintSec("agents");
+      return;
+    }
+    if (act === "del") {
+      const row = b.closest(".ag-row");
+      const id = row.dataset.id;
+      if (!confirm("从目录移除自定义 Agent「" + id + "」？\n（不会自动删除 sounds/" + id + "/ 与 avatars 中的素材）")) return;
+      b.disabled = true;
+      const r = await save("/api/agents/defs", { action: "remove", id: id });
+      b.disabled = false;
+      if (r.ok) {
+        toast("已移除 " + id, false);
+        if (r.data.catalog) { APP.data.catalog = r.data.catalog; paintSec("agents"); }
+        else await reloadCatalog();
+      }
+      return;
+    }
+    if (act === "saveRole") {
+      const row = b.closest(".ag-row");
+      const id = row.dataset.id;
+      const ed = row.querySelector(".ag-editor");
+      const g = (role) => ed.querySelector('[data-role="' + role + '"]');
+      const accent = g("accent").value;
+      if (!/^#[0-9a-fA-F]{6}$/.test(accent)) { toast("accent 必须是 #rrggbb", true); return; }
+      const posx = clampNum(g("posx").value, 0, 100);
+      const posy = clampNum(g("posy").value, 0, 100);
+      const zoom = clampNum(g("zoomR").value, 0.5, 3.0);
+      const bubbles = {};
+      BUBBLE_KEYS.forEach((bk) => {
+        const el = ed.querySelector('[data-bub="' + bk.k + '"]');
+        if (el) bubbles[bk.k] = el.value;
+      });
+      b.disabled = true;
+      const r = await save("/api/avatars/manifest", {
+        id: id,
+        fields: {
+          name: g("name").value.trim(),
+          role: g("role").value.trim(),
+          accent: accent,
+          pos: posx + "% " + posy + "%",
+          zoom: Math.round(zoom * 100) / 100,
+          bubbles: bubbles,
+        },
+      });
+      b.disabled = false;
+      if (r.ok) {
+        toast("角色设置已保存", false);
+        await reloadManifest();
+        paintSec("agents");
+      }
+      return;
+    }
+    if (act === "adopt") {
+      const cand = JSON.parse(b.dataset.cand || "{}");
+      b.disabled = true;
+      const r = await save("/api/agents/defs", {
+        action: "add",
+        def: {
+          id: cand.id, label: cand.label || cand.id,
+          short: String(cand.label || cand.id).slice(0, 4),
+          color: "#7cc4fa", icon: "", cli_dispatch: false,
+          discover: { kind: "mtime", paths: (cand.paths || []).slice(0, 8), fields: {} },
+          avatar: "", voice_dir: "",
+        },
+      });
+      b.disabled = false;
+      if (r.ok) {
+        toast("已接入 " + cand.id, false);
+        $("scanBox").innerHTML = "";
+        if (r.data.catalog) { APP.data.catalog = r.data.catalog; paintSec("agents"); }
+        else await reloadCatalog();
+      }
+      return;
+    }
+  });
+
+  onSec("agents", "input", (ev) => {
+    const r = ev.target.dataset.role;
+    if (r === "zoomR") {
+      const row = ev.target.closest(".ag-row");
+      const v = row.querySelector('[data-role="zoomV"]');
+      if (v) v.textContent = clampNum(ev.target.value, 0.5, 3).toFixed(2) + "x";
+    }
+  });
+
+  onSec("agents", "change", async (ev) => {
+    if (ev.target.dataset.role !== "avatarFile") return;
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    const row = ev.target.closest(".ag-row");
+    const id = row.dataset.id;
+    if (file.size > 4 * 1024 * 1024) { toast("图片超过 4 MB", true); ev.target.value = ""; return; }
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    if (["png", "jpg", "jpeg", "webp"].indexOf(ext) < 0) { toast("只支持 png / jpg / webp", true); ev.target.value = ""; return; }
+    let fname = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(fname)) fname = id + "." + ext;
+    const b64 = await readB64(file);
+    const r = await save("/api/avatars/upload", { id: id, filename: fname, data_b64: b64 });
+    ev.target.value = "";
+    if (r.ok) {
+      toast("立绘已上传：" + (r.data.avatar || fname), false);
+      const nm = row.querySelector('[data-role="avName"]');
+      if (nm) nm.textContent = r.data.avatar || fname;
+      await reloadManifest();
+    }
+  });
+
+  const scan = $("btnScan");
+  if (scan) scan.addEventListener("click", async () => {
+    scan.disabled = true;
+    $("scanBox").innerHTML = '<div class="hint">扫描中…（只做目录 stat，不读大文件）</div>';
+    const r = await save("/api/agents/scan", {});
+    scan.disabled = false;
+    if (!r.ok) { $("scanBox").innerHTML = ""; return; }
+    const cands = r.data.candidates || [];
+    if (!cands.length) {
+      $("scanBox").innerHTML = '<div class="empty">没有发现尚未接入的客户端目录</div>';
+      return;
+    }
+    $("scanBox").innerHTML = cands.map((c, i) =>
+      '<div class="mod-row" style="background:rgba(92,184,255,.05);border-color:rgba(92,184,255,.22)">' +
+        '<div class="mod-main"><div class="mod-name">' + esc(c.label || c.id) +
+          '<span class="badge det">' + esc(c.id) + '</span></div>' +
+          '<div class="mod-desc">' + esc(c.reason || "") +
+          (c.paths && c.paths.length ? " · " + esc(c.paths.join(", ")) : "") + '</div></div>' +
+        '<button class="btn tiny ok" data-act="adopt" data-cand=\'' +
+          esc(JSON.stringify({ id: c.id, label: c.label, paths: c.paths || [] })) + '\' type="button">一键接入</button>' +
+      '</div>').join("");
+  });
+  const rel = $("btnReloadCat");
+  if (rel) rel.addEventListener("click", async () => { rel.disabled = true; await reloadCatalog(); rel.disabled = false; });
+  const add = $("btnAddAgent");
+  if (add) add.addEventListener("click", async () => {
+    const id = ($("nid").value || "").trim().toLowerCase();
+    if (!/^[a-z][a-z0-9_-]{1,23}$/.test(id)) { toast("id 必须匹配 ^[a-z][a-z0-9_-]{1,23}$", true); return; }
+    const paths = ($("npaths").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    const kind = $("nkind").value;
+    if (kind !== "none" && !paths.length) { toast("discover.paths 至少填一条", true); return; }
+    const fields = {};
+    if (($("nfTitle").value || "").trim()) fields.title = $("nfTitle").value.trim();
+    if (($("nfText").value || "").trim()) fields.text = $("nfText").value.trim();
+    if (($("nfTs").value || "").trim()) fields.ts = $("nfTs").value.trim();
+    add.disabled = true;
+    const r = await save("/api/agents/defs", {
+      action: "add",
+      def: {
+        id: id,
+        label: ($("nlabel").value || "").trim() || id,
+        short: ($("nshort").value || "").trim() || id.slice(0, 2).toUpperCase(),
+        color: $("ncolor").value,
+        icon: "", cli_dispatch: false,
+        discover: { kind: kind, paths: paths, fields: fields },
+        avatar: "", voice_dir: "",
+      },
+    });
+    add.disabled = false;
+    if (r.ok) {
+      toast("已添加 " + id, false);
+      ["nid", "nlabel", "nshort", "npaths", "nfTitle", "nfText", "nfTs"].forEach((k) => { if ($(k)) $(k).value = ""; });
+      if (r.data.catalog) { APP.data.catalog = r.data.catalog; paintSec("agents"); }
+      else await reloadCatalog();
+    }
+  });
+}
+async function reloadCatalog() {
+  try { APP.data.catalog = await apiGet("/api/agents/catalog"); } catch (_) {}
+  paintSec("agents");
+}
+async function reloadManifest() {
+  try { APP.data.manifest = await apiGet("/avatars/manifest.json"); } catch (_) {}
+}
+function readB64(file) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const s = String(fr.result || "");
+      res(s.indexOf(",") >= 0 ? s.slice(s.indexOf(",") + 1) : s);
+    };
+    fr.onerror = () => rej(new Error("读取文件失败"));
+    fr.readAsDataURL(file);
+  });
+}
+
+/* ============================================================
+   8. 语音
+   ============================================================ */
+const VOICE_ACTIONS = [
+  { k: "dispatch", label: "dispatch 派单" },
+  { k: "receive",  label: "receive 接单" },
+  { k: "complete", label: "complete 完成" },
+  { k: "alert",    label: "alert 告警" },
+];
+function voiceClients() {
+  const snd = APP.data.sounds || {};
+  const fromSounds = Object.keys(snd.clients || {});
+  const fromCat = (APP.data.catalog && APP.data.catalog.agents || []).map((a) => a.id);
+  const all = [];
+  fromSounds.forEach((c) => { if (all.indexOf(c) < 0) all.push(c); });
+  fromCat.forEach((c) => { if (all.indexOf(c) < 0) all.push(c); });
+  return all;
+}
+function voiceLangs(client) {
+  const snd = APP.data.sounds || {};
+  const set = [];
+  const push = (l) => { if (l && l !== "*" && set.indexOf(l) < 0) set.push(l); };
+  ((snd.langs) || []).forEach(push);
+  Object.keys((snd.clients || {})[client] || {}).forEach(push);
+  const pre = (APP.data.prefs || {})[client] || {};
+  Object.keys(pre).forEach(push);
+  if (!set.length) { push("zh"); push("ja"); }
+  return set.sort();
+}
+function voiceFiles(client, lang, action) {
+  const snd = APP.data.sounds || {};
+  const c = (snd.clients || {})[client] || {};
+  const urls = (c[lang] || {})[action] || [];
+  return urls.map((u) => String(u).split("/").pop());
+}
+function voicePref(client, lang, action) {
+  const p = ((APP.data.prefs || {})[client] || {})[lang] || {};
+  return p[action] || "";
+}
+function htmlVoice() {
+  const mode = localStorage.getItem("dd_voice_mode") || "coop";
+  const vol = clampNum(localStorage.getItem("dd_voice_vol") || "80", 0, 100);
+  const clients = voiceClients();
+  const snd = APP.data.sounds || {};
+
+  const blocks = clients.map((c) => {
+    const files = voiceFiles(c, "", ""); // 仅用于占位，避免未使用告警
+    const langs = voiceLangs(c);
+    let total = 0;
+    langs.forEach((l) => VOICE_ACTIONS.forEach((a) => { total += voiceFiles(c, l, a.k).length; }));
+    const open = APP.openVoice === c;
+    const agent = ((APP.data.catalog && APP.data.catalog.agents) || []).find((x) => x.id === c) || { id: c, label: c };
+    const head = '<div class="voice-head" data-voice="' + esc(c) + '">' +
+      '<span class="badge' + (total ? " det" : "") + '">' + esc(c) + '</span>' +
+      '<span style="font-size:12px;font-weight:600">' + esc(agent.label || c) + '</span>' +
+      '<span class="hint">' + (total ? total + " 个文件" : "空（会静音跳过）") + '</span>' +
+      '<span style="margin-left:auto;color:var(--faint);font-size:11px">' + (open ? "收起 ▲" : "展开 ▼") + '</span>' +
+      '</div>';
+    if (!open) return '<div class="voice-block">' + head + '</div>';
+
+    const rows = langs.map((lang) => {
+      const cells = VOICE_ACTIONS.map((a) => {
+        const names = voiceFiles(c, lang, a.k);
+        const pref = voicePref(c, lang, a.k);
+        const opts = ['<option value="">随机轮播' + (pref ? "" : "（当前）") + '</option>']
+          .concat(names.map((n) => '<option value="' + esc(n) + '"' +
+            (n === pref ? " selected" : "") + '>' + esc(n) + (n === pref ? " ★" : "") + '</option>'))
+          .join("");
+        return '<td><div class="vcell">' +
+          '<span class="vc-cnt' + (names.length ? "" : " empty") + '">' +
+            (names.length ? names.length + " 个文件" + (pref ? " · 首选 " + esc(pref) : "") : "空（会静音跳过）") +
+          '</span>' +
+          '<select data-vc="' + esc(c) + '" data-vl="' + esc(lang) + '" data-va="' + esc(a.k) + '">' + opts + '</select>' +
+          '<div class="vc-act">' +
+            '<label class="uploader"><button class="btn tiny" type="button">上传</button>' +
+              '<input type="file" accept=".mp3,.ogg,.wav,.m4a" data-vu="' + esc(c) + '" data-vul="' + esc(lang) +
+              '" data-vua="' + esc(a.k) + '"></label>' +
+            (names.length
+              ? '<button class="btn tiny danger" data-vd="' + esc(c) + '" data-vdl="' + esc(lang) +
+                '" data-vda="' + esc(a.k) + '" type="button">删除所选</button>'
+              : '') +
+          '</div>' +
+        '</div></td>';
+      }).join("");
+      return '<tr><td class="vt-lang">' + esc(lang) + '</td>' + cells + '</tr>';
+    }).join("");
+
+    return '<div class="voice-block">' + head +
+      '<div class="voice-body"><table class="vt"><thead><tr><th>语言</th>' +
+      VOICE_ACTIONS.map((a) => '<th>' + esc(a.label) + '</th>').join("") +
+      '</tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="hint" style="margin-top:7px">上传路径：sounds/' + esc(c) +
+      '/&lt;语言&gt;/&lt;动作&gt;_&lt;变体&gt;.mp3。设为首选后固定播该文件，选「随机轮播」则在该动作的全部文件里随机。</p>' +
+      '</div></div>';
+  }).join("") || '<div class="empty">sounds/ 目录为空或 /api/sounds 未就绪</div>';
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">全局播报</div>' +
+    '<p class="card-note">这三项是本机浏览器偏好（localStorage），不写入 config.json。</p>' +
+    '<div class="fld"><div class="fld-label">模式</div><div class="fld-ctl">' +
+      '<select id="vMode" style="max-width:220px">' +
+        '<option value="off"' + (mode === "off" ? " selected" : "") + '>off · 完全静音</option>' +
+        '<option value="coop"' + (mode === "coop" ? " selected" : "") + '>coop · 仅协作事件播报</option>' +
+        '<option value="always"' + (mode === "always" ? " selected" : "") + '>always · 全部状态变化都播报</option>' +
+      '</select></div></div>' +
+    '<div class="fld"><div class="fld-label">音量</div><div class="fld-ctl">' +
+      '<input type="range" id="vVol" min="0" max="100" step="1" value="' + vol + '">' +
+      '<span class="val" id="vVolVal">' + vol + '%</span>' +
+      '<button class="btn tiny" id="btnTry" type="button">试听</button>' +
+    '</div></div>' +
+    '<p class="hint">素材目录：<code style="font-family:var(--mono)">' + esc(snd.dir || "sounds/") + '</code>' +
+      '　共 ' + (snd.total || 0) + ' 个文件</p>' +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">语音矩阵<span class="badge">' + clients.length + ' 个 Agent</span></div>' +
+    '<p class="card-note">按 Agent 展开，行 = 语言，列 = 4 个动作。空格子会静音跳过，不影响其它动作。</p>' +
+    blocks +
+  '</div>';
+}
+function bindVoice() {
+  const box = $("secBody");
+  const mode = $("vMode");
+  if (mode) mode.addEventListener("change", () => {
+    localStorage.setItem("dd_voice_mode", mode.value);
+    toast("播报模式已记录：" + mode.value, false);
+  });
+  const vol = $("vVol");
+  if (vol) {
+    vol.addEventListener("input", () => { $("vVolVal").textContent = vol.value + "%"; });
+    vol.addEventListener("change", () => {
+      localStorage.setItem("dd_voice_vol", vol.value);
+      toast("音量已记录：" + vol.value + "%", false);
+    });
+  }
+  const tryBtn = $("btnTry");
+  if (tryBtn) tryBtn.addEventListener("click", () => {
+    const snd = APP.data.sounds || {};
+    let url = "";
+    const cl = Object.keys(snd.clients || {});
+    for (let i = 0; i < cl.length && !url; i++) {
+      const langs = Object.keys(snd.clients[cl[i]] || {});
+      for (let j = 0; j < langs.length && !url; j++) {
+        const acts = Object.keys(snd.clients[cl[i]][langs[j]] || {});
+        for (let k = 0; k < acts.length && !url; k++) {
+          const arr = snd.clients[cl[i]][langs[j]][acts[k]] || [];
+          if (arr.length) url = arr[0];
+        }
+      }
+    }
+    if (!url) { toast("sounds/ 下还没有任何音频文件", true); return; }
+    try {
+      const a = new Audio(apiUrl(url));
+      a.volume = clampNum(localStorage.getItem("dd_voice_vol") || "80", 0, 100) / 100;
+      a.play().catch(() => toast("浏览器拦截了自动播放，请先点一下页面再试", true));
+      toast("试听：" + url, false);
+    } catch (_) { toast("试听失败", true); }
+  });
+
+  onSec("voice", "click", async (ev) => {
+    const head = ev.target.closest("[data-voice]");
+    if (head) {
+      const c = head.dataset.voice;
+      APP.openVoice = APP.openVoice === c ? "" : c;
+      paintSec("voice");
+      return;
+    }
+    const del = ev.target.closest("[data-vd]");
+    if (del) {
+      const c = del.dataset.vd, lang = del.dataset.vdl, act = del.dataset.vda;
+      const sel = box.querySelector('select[data-vc="' + c + '"][data-vl="' + lang + '"][data-va="' + act + '"]');
+      const fname = sel ? sel.value : "";
+      if (!fname) { toast("请先在上方下拉里选中要删除的文件", true); return; }
+      if (!confirm("删除 " + c + "/" + lang + "/" + fname + " ？")) return;
+      del.disabled = true;
+      const r = await save("/api/sounds/delete", { path: "/sounds/" + c + "/" + lang + "/" + fname });
+      del.disabled = false;
+      if (r.ok) { toast("已删除 " + fname, false); await reloadVoice(); }
+      return;
+    }
+  });
+
+  onSec("voice", "change", async (ev) => {
+    const t = ev.target;
+    if (t.dataset.vu) {
+      const file = t.files && t.files[0];
+      if (!file) return;
+      if (file.size > 4 * 1024 * 1024) { toast("音频超过 4 MB", true); t.value = ""; return; }
+      const ext = (file.name.split(".").pop() || "").toLowerCase();
+      if (["mp3", "ogg", "wav", "m4a"].indexOf(ext) < 0) { toast("只支持 mp3 / ogg / wav / m4a", true); t.value = ""; return; }
+      const c = t.dataset.vu, lang = t.dataset.vul, act = t.dataset.vua;
+      let fname = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
+      if (!fname.toLowerCase().startsWith(act)) fname = act + "_" + fname;
+      const b64 = await readB64(file);
+      const r = await save("/api/sounds/upload", {
+        client: c, lang: lang, action: act, filename: fname, data_b64: b64,
+      });
+      t.value = "";
+      if (r.ok) { toast("已上传 " + fname + "（共 " + (r.data.total == null ? "?" : r.data.total) + " 个）", false); await reloadVoice(); }
+      return;
+    }
+    if (t.dataset.vc) {
+      const c = t.dataset.vc, lang = t.dataset.vl, act = t.dataset.va, fname = t.value;
+      const r = await save("/api/sounds/prefs", {
+        client: c, lang: lang, action: act, filename: fname,
+      });
+      if (r.ok) { toast(fname ? ("已设为首选：" + fname) : "已改回随机轮播", false); await reloadVoice(); }
+    }
+  });
+}
+async function reloadVoice() {
+  try {
+    const [snd, pre] = await Promise.all([
+      apiGet("/api/sounds"),
+      apiGet("/api/sounds/prefs").catch(() => ({ prefs: {} })),
+    ]);
+    APP.data.sounds = snd;
+    APP.data.prefs = (pre && pre.prefs) || snd.prefs || {};
+  } catch (_) {}
+  paintSec("voice");
+}
+
+/* ============================================================
+   9. 硬件采集
+   ============================================================ */
+const INTERVALS = [
+  { k: "hw_interval",     label: "硬件轮询",   min: 0.3, max: 10,  step: 0.1, unit: "秒",
+    desc: "CPU/内存/显卡/网络的采集周期，最影响响应速度" },
+  { k: "agent_interval",  label: "Agent 扫描", min: 1,   max: 60,  step: 0.5, unit: "秒",
+    desc: "扫描各客户端会话目录的周期" },
+  { k: "proc_interval",   label: "进程排行",   min: 1,   max: 120, step: 1,   unit: "秒",
+    desc: "Top 进程列表刷新周期" },
+  { k: "sensor_interval", label: "传感器",     min: 1,   max: 60,  step: 0.5, unit: "秒",
+    desc: "风扇转速与温度读数周期" },
+  { k: "disk_interval",   label: "磁盘 I/O",   min: 5,   max: 300, step: 1,   unit: "秒",
+    desc: "磁盘读写统计周期，较长可省电" },
+];
+const TH_GROUPS = [
+  { title: "CPU 占用", keys: [
+    { k: "cpu_warn", label: "警告阈值", unit: "%" }, { k: "cpu_crit", label: "危险阈值", unit: "%" }] },
+  { title: "内存占用", keys: [
+    { k: "mem_warn", label: "警告阈值", unit: "%" }, { k: "mem_crit", label: "危险阈值", unit: "%" }] },
+  { title: "显卡温度", keys: [
+    { k: "gpu_temp_warn", label: "警告阈值", unit: "℃" }, { k: "gpu_temp_crit", label: "危险阈值", unit: "℃" }] },
+  { title: "磁盘占用", keys: [
+    { k: "disk_warn", label: "警告阈值", unit: "%" }, { k: "disk_crit", label: "危险阈值", unit: "%" }] },
+  { title: "时间类", keys: [
+    { k: "working_seconds", label: "判定「运行中」的静默秒数", unit: "秒", min: 5, max: 3600 },
+    { k: "stuck_minutes", label: "判定「疑似卡住」的分钟数", unit: "分", min: 1, max: 180 },
+    { k: "ended_minutes", label: "判定「已结束」的分钟数", unit: "分", min: 1, max: 720 }] },
+];
+const PATH_FIELDS = [
+  { k: "doubao_sessions",    label: "豆包会话目录" },
+  { k: "claude_projects",    label: "Claude Code 项目目录" },
+  { k: "codebuddy_projects", label: "CodeBuddy 项目目录" },
+  { k: "codex_sessions",     label: "Codex 会话目录" },
+  { k: "antigravity_home",   label: "Antigravity 主目录" },
+  { k: "dsh_sessions",       label: "DSH 会话目录" },
+];
+function cfg() { return (APP.data.settings && APP.data.settings.config) || {}; }
+function htmlHardware() {
+  const c = cfg();
+  const th = c.thresholds || {};
+  const paths = c.paths || {};
+  const intervalRows = INTERVALS.map((it) => {
+    const v = c[it.k] == null ? it.min : clampNum(c[it.k], it.min, it.max);
+    return '<div class="fld"><div class="fld-label">' + esc(it.label) +
+      '<small>' + esc(it.desc) + '</small></div><div class="fld-ctl">' +
+      '<input type="range" min="' + it.min + '" max="' + it.max + '" step="' + it.step +
+        '" value="' + v + '" data-set="' + it.k + '" data-role="range">' +
+      '<input type="number" min="' + it.min + '" max="' + it.max + '" step="' + it.step +
+        '" value="' + v + '" data-set="' + it.k + '" data-role="num">' +
+      '<span class="hint">' + esc(it.unit) + '　允许 ' + it.min + ' ~ ' + it.max + '</span>' +
+    '</div></div>';
+  }).join("");
+
+  const thGroups = TH_GROUPS.map((g) => {
+    const rows = g.keys.map((kk) => {
+      const lo = kk.min == null ? 0 : kk.min;
+      const hi = kk.max == null ? 100 : kk.max;
+      const v = th[kk.k] == null ? lo : clampNum(th[kk.k], lo, hi);
+      return '<div class="fld"><div class="fld-label">' + esc(kk.label) + '</div><div class="fld-ctl">' +
+        '<input type="number" min="' + lo + '" max="' + hi + '" step="1" value="' + v +
+          '" data-set="thresholds.' + kk.k + '" data-role="num">' +
+        '<span class="hint">' + esc(kk.unit) + '　' + lo + ' ~ ' + hi + '</span>' +
+      '</div></div>';
+    }).join("");
+    return '<div class="card"><div class="card-title">' + esc(g.title) + '</div>' + rows + '</div>';
+  }).join("");
+
+  const pathRows = PATH_FIELDS.map((p) => {
+    const v = paths[p.k] || "";
+    return '<div class="fld"><div class="fld-label">' + esc(p.label) +
+      '<small>' + esc(p.k) + '</small></div><div class="fld-ctl">' +
+      '<input type="text" value="' + esc(v) + '" data-set="paths.' + p.k +
+      '" data-role="text" placeholder="留空 = 用内置默认路径" style="max-width:420px"></div></div>';
+  }).join("");
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">采集频率</div>' +
+    '<p class="card-note">全部热生效：保存后采集循环下一轮即按新间隔运行，无需重启。</p>' +
+    intervalRows +
+    '<div class="fld"><div class="fld-label">进程条数<small>Top 进程列表显示多少行</small></div><div class="fld-ctl">' +
+      '<input type="number" min="3" max="30" step="1" value="' +
+        clampNum(c.top_processes == null ? 8 : c.top_processes, 3, 30) +
+        '" data-set="top_processes" data-role="num">' +
+      '<span class="hint">3 ~ 30</span></div></div>' +
+  '</div>' +
+  '<div class="card"><div class="card-title">告警阈值</div>' +
+    '<p class="card-note">超过「警告」变琥珀色，超过「危险」变红色。成对配置，建议 crit &gt; warn。</p></div>' +
+  thGroups +
+  '<div class="card"><div class="card-title">会话扫描路径</div>' +
+    '<p class="card-note">留空使用内置默认（用户目录下的约定位置）；支持绝对路径。</p>' +
+    pathRows + '</div>';
+}
+function bindHardware() {
+  bindGenericNumRange("hardware");
+}
+/* 采集频率那种「滑杆 + 数字」联动，统一处理 */
+function bindGenericNumRange(sec) {
+  const box = $("secBody");
+  onSec(sec, "input", (ev) => {
+    const t = ev.target;
+    const key = t.dataset.set;
+    if (!key) return;
+    if (t.dataset.role === "range") {
+      const n = box.querySelector('input[data-set="' + key + '"][data-role="num"]');
+      if (n) n.value = t.value;
+      markDirty(sec, key, parseFloat(t.value));
+    }
+  });
+  onSec(sec, "change", (ev) => {
+    const t = ev.target;
+    const key = t.dataset.set;
+    if (!key) return;
+    const lo = parseFloat(t.min), hi = parseFloat(t.max);
+    if (t.dataset.role === "text") {
+      markDirty(sec, key, t.value.trim());
+      return;
+    }
+    let v = parseFloat(t.value);
+    if (isNaN(v)) v = isNaN(lo) ? 0 : lo;
+    if (!isNaN(lo) && v < lo) v = lo;
+    if (!isNaN(hi) && v > hi) v = hi;
+    if (t.type === "number" || t.dataset.role === "num") {
+      if (t.type === "number") t.value = v;
+      const r = box.querySelector('input[data-set="' + key + '"][data-role="range"]');
+      if (r) r.value = v;
+    }
+    markDirty(sec, key, v);
+  });
+}
+
+/* ============================================================
+   10. 天气
+   ============================================================ */
+function htmlWeather() {
+  const w = APP.data.weather || {};
+  const cur = w.custom_city || "";
+  const okBadge = w.ok ? '<span class="badge ok">正常</span>'
+    : (w.status === "loading" ? '<span class="badge det">获取中</span>'
+      : '<span class="badge warn">' + esc(w.status || "未知") + '</span>');
+  const stale = w.stale ? '<span class="badge warn">数据可能已过期</span>' : "";
+  const retry = (w.next_retry_sec != null && w.next_retry_sec > 0)
+    ? '<p class="hint warn">上游请求失败，将在 ' + esc(String(w.next_retry_sec)) + ' 秒后重试（指数退避）</p>' : "";
+  const rows = [
+    ["城市", w.city || "—"],
+    ["自定义城市", cur || "（自动定位）"],
+    ["状态", (w.status || "—") + (w.ok ? " · 正常" : "")],
+    ["描述", w.desc || "—"],
+    ["温度", w.temp == null ? "—" : (w.temp + " ℃")],
+    ["体感", w.feels == null ? "—" : (w.feels + " ℃")],
+    ["湿度", w.humidity == null ? "—" : (w.humidity + " %")],
+    ["风速", w.wind_kmh == null ? "—" : (w.wind_kmh + " km/h")],
+    ["今日高/低", (w.hi == null ? "—" : w.hi) + " / " + (w.lo == null ? "—" : w.lo) + " ℃"],
+    ["降雨概率", w.rain_prob == null ? "—" : (w.rain_prob + " %")],
+  ].map((r) => '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>').join("");
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">城市</div>' +
+    '<p class="card-note">留空则按 IP 自动定位。切换城市后服务端会立刻把界面切到「获取中」，' +
+    '并在后台异步刷新（不阻塞请求）。</p>' +
+    '<div class="fld"><div class="fld-label">城市名</div><div class="fld-ctl">' +
+      '<input type="text" id="cityInput" value="' + esc(cur) + '" placeholder="留空 = 自动定位" style="max-width:240px">' +
+      '<button class="btn primary" id="btnCity" type="button">应用</button>' +
+      '<button class="btn" id="btnWeatherRefresh" type="button">刷新状态</button>' +
+    '</div></div>' +
+    '<p class="hint">写入 portrait_data.json 的 weather_city 字段；服务端会立即返回「获取中」并后台刷新。</p>' +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">当前天气 ' + okBadge + stale + '</div>' +
+    retry +
+    '<table class="rt-table">' + rows + '</table>' +
+  '</div>';
+}
+function bindWeather() {
+  const btn = $("btnCity");
+  if (btn) btn.addEventListener("click", async () => {
+    const city = ($("cityInput").value || "").trim();
+    btn.disabled = true;
+    const r = await save("/api/weather/city", { city: city }, { allowFalseOk: true });
+    btn.disabled = false;
+    if (r.ok) {
+      toast(city ? ("已切换到 " + city + "，正在后台获取…") : "已切回自动定位", false);
+      APP.data.weather = r.data || {};
+      paintSec("weather");
+      setTimeout(refreshWeather, 1200);
+      setTimeout(refreshWeather, 4000);
+    }
+  });
+  const rf = $("btnWeatherRefresh");
+  if (rf) rf.addEventListener("click", refreshWeather);
+}
+async function refreshWeather() {
+  try { APP.data.weather = await apiGet("/api/weather"); } catch (_) {}
+  if (APP.sec === "weather") paintSec("weather");
+}
+
+/* ============================================================
+   11. 消息与 MCP
+   ============================================================ */
+const MSG_NUM = [
+  { k: "max_passes", label: "最大连续传递次数", desc: "单条对话链最多自动传递几次，防死循环", min: 1, max: 100 },
+  { k: "retention_days", label: "消息保留天数", desc: "超过则清理历史", min: 1, max: 365 },
+  { k: "message_ttl_seconds", label: "消息有效期", desc: "超时未领取自动过期", min: 60, max: 604800, unit: "秒" },
+  { k: "max_text_chars", label: "单条文本上限", desc: "超长消息被截断", min: 100, max: 1000000, unit: "字符" },
+  { k: "journal_keep", label: "落盘历史条数", desc: "messages-journal.json 只保留最近 N 条", min: 1, max: 500 },
+];
+function htmlMessaging() {
+  const c = cfg();
+  const m = c.messaging || {};
+  const clients = m.clients || {};
+  const runner = m.cli_runner || {};
+  const mode = m.require_reply_mode || "when_needed";
+
+  const clientRows = Object.keys(clients).map((k) => {
+    const on = clients[k] && clients[k].enabled !== false;
+    return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+      '<input type="checkbox" data-msgcli="' + esc(k) + '"' + (on ? " checked" : "") + '>' +
+      '<span class="hint">关闭后该客户端不参与跨 Agent 互通</span></div></div>';
+  }).join("") || '<div class="empty">messaging.clients 为空</div>';
+
+  const runnerRows = Object.keys(runner).map((k) => {
+    const v = runner[k];
+    if (typeof v === "boolean") {
+      return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+        '<input type="checkbox" data-runner="' + esc(k) + '" data-kind="bool"' + (v ? " checked" : "") + '>' +
+        '</div></div>';
+    }
+    if (typeof v === "number") {
+      return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+        '<input type="number" data-runner="' + esc(k) + '" data-kind="num" value="' + v + '" step="1">' +
+        '</div></div>';
+    }
+    return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+      '<input type="text" data-runner="' + esc(k) + '" data-kind="str" value="' + esc(v) +
+      '" style="max-width:220px"></div></div>';
+  }).join("") || '<div class="empty">cli_runner 未配置</div>';
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">MCP 一键接入</div>' +
+    '<p class="card-note">打开独立的 MCP 管理窗口：自动备份 .bak、原子写入、保留已有 MCP 配置。</p>' +
+    '<button class="btn primary" id="btnOpenMcp" type="button">打开 MCP 管理窗口</button>' +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">互通总开关</div>' +
+    '<div class="fld"><div class="fld-label">启用跨 Agent 互通<small>关闭后不派单、不领信</small></div>' +
+      '<div class="fld-ctl"><input type="checkbox" id="msgEnabled"' +
+        (m.enabled === false ? "" : " checked") + '></div></div>' +
+    '<div class="fld"><div class="fld-label">需要回复策略<small>require_reply_mode</small></div><div class="fld-ctl">' +
+      '<select id="msgReplyMode" style="max-width:220px">' +
+        '<option value="never"' + (mode === "never" ? " selected" : "") + '>never · 从不要求回复</option>' +
+        '<option value="when_needed"' + (mode === "when_needed" ? " selected" : "") + '>when_needed · 按需</option>' +
+        '<option value="always"' + (mode === "always" ? " selected" : "") + '>always · 一律要求回复</option>' +
+      '</select></div></div>' +
+    '<div class="fld"><div class="fld-label">主动投递<small>allow_active_delivery</small></div><div class="fld-ctl">' +
+      '<input type="checkbox" id="msgActive"' + (m.allow_active_delivery ? " checked" : "") + '>' +
+      '<span class="hint">开启后可通过写文件 / Hook 主动唤醒目标 Agent（默认关闭以保持只读）</span></div></div>' +
+    MSG_NUM.map((n) => {
+      const v = m[n.k] == null ? n.min : clampNum(m[n.k], n.min, n.max);
+      return '<div class="fld"><div class="fld-label">' + esc(n.label) +
+        '<small>' + esc(n.desc) + '</small></div><div class="fld-ctl">' +
+        '<input type="number" min="' + n.min + '" max="' + n.max + '" step="1" value="' + v +
+          '" data-set="messaging.' + n.k + '" data-role="num">' +
+        '<span class="hint">' + n.min + ' ~ ' + n.max + (n.unit ? " " + esc(n.unit) : "") + '</span>' +
+      '</div></div>';
+    }).join("") +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">按客户端开关</div>' +
+    '<p class="card-note">来自 config.json 的 messaging.clients；新增 Agent 默认启用。</p>' +
+    clientRows +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">CLI 主动派单（cli_runner）</div>' +
+    '<p class="card-note">允许把消息直接交给各客户端的命令行执行器跑一轮。字段按 config.json 实际内容渲染。</p>' +
+    runnerRows +
+  '</div>';
+}
+function bindMessaging() {
+  bindGenericNumRange("messaging");
+  const box = $("secBody");
+
+  const en = $("msgEnabled");
+  if (en) en.addEventListener("change", () => markDirty("messaging", "messaging.enabled", en.checked));
+  const rm = $("msgReplyMode");
+  if (rm) rm.addEventListener("change", () => markDirty("messaging", "messaging.require_reply_mode", rm.value));
+  const ac = $("msgActive");
+  if (ac) ac.addEventListener("change", () => markDirty("messaging", "messaging.allow_active_delivery", ac.checked));
+
+  onSec("messaging", "change", (ev) => {
+    const t = ev.target;
+    if (t.dataset.msgcli) {
+      const k = t.dataset.msgcli;
+      const p = pend("messaging");
+      if (!p.messaging) p.messaging = {};
+      /* 服务端对 messaging 的子表是「整键替换」：只回传被点的那一个客户端，
+         会把其余客户端的配置一起抹掉。所以这里回传完整的 clients 表。 */
+      const all = { ...((cfg().messaging || {}).clients || {}) };
+      Object.keys(all).forEach((id) => {
+        const box = document.querySelector('[data-msgcli="' + id + '"]');
+        all[id] = { enabled: box ? box.checked : (all[id] && all[id].enabled !== false) };
+      });
+      all[k] = { enabled: t.checked };
+      p.messaging.clients = all;
+      markDirty("messaging", null, null);
+      return;
+    }
+    if (t.dataset.runner) {
+      const k = t.dataset.runner, kind = t.dataset.kind;
+      let v = t.value;
+      if (kind === "bool") v = t.checked;
+      else if (kind === "num") v = parseFloat(t.value) || 0;
+      /* cli_runner 同理：整键替换会丢其它字段，回传完整对象 */
+      const full = { ...((cfg().messaging || {}).cli_runner || {}) };
+      full[k] = v;
+      const p = pend("messaging");
+      if (!p.messaging) p.messaging = {};
+      p.messaging.cli_runner = full;
+      markDirty("messaging", null, null);
+    }
+  });
+
+  const open = $("btnOpenMcp");
+  if (open) open.addEventListener("click", () => {
+    if (IN_HOST) postHost({ type: "open_mcp" });
+    else window.open(apiUrl("/mcp.html"), "_blank");
+  });
+}
+
+/* ============================================================
+   12. 高级
+   ============================================================ */
+const PERF_PROFILES = [
+  { id: "high", name: "high · 全特效", desc: "现有表现全开：所有动画、backdrop-filter 与阴影保留。CPU/GPU 占用最高。" },
+  { id: "balanced", name: "balanced · 平衡（默认）", desc: "关闭 backdrop-filter、保留主要动画、开启可见性暂停（窗口被遮挡时停止重绘）。" },
+  { id: "eco", name: "eco · 省电", desc: "只保留 2 个必要动画、关闭全部 backdrop-filter 与重阴影、星轨改为 15 秒重绘。适合笔记本。" },
+];
+function htmlAdvanced() {
+  const st = APP.data.settings || {};
+  const rt = st.runtime || {};
+  const ui = APP.data.layout || {};
+  const perf = ui.perf || {};
+  const profile = perf.profile || "balanced";
+  const idle = perf.idle_throttle !== false;
+  const rtRows = [
+    ["pid", rt.pid], ["port", rt.port],
+    ["运行时长", rt.uptime_sec == null ? "—" : fmtSec(rt.uptime_sec)],
+    ["启动时间", rt.started_at ? new Date(rt.started_at * 1000).toLocaleString() : "—"],
+    ["python", rt.python], ["base_dir", rt.base_dir],
+    ["config_path", rt.config_path], ["log_path", rt.log_path],
+    ["data_path", rt.data_path], ["ui_state_path", rt.ui_state_path],
+    ["host_state_path", rt.host_state_path],
+    ["idle_mode", rt.idle_mode == null ? "—" : (rt.idle_mode ? "降频中" : "正常")],
+    ["idle_seconds", rt.idle_seconds == null ? "—" : (rt.idle_seconds + " 秒")],
+  ].map((r) => '<tr><td>' + esc(r[0]) + '</td><td>' +
+    esc(r[1] == null || r[1] === "" ? "—" : String(r[1])) + '</td></tr>').join("");
+
+  return '' +
+  '<div class="card">' +
+    '<div class="card-title">性能档</div>' +
+    '<p class="card-note">写入 ui_state.json 的 perf.profile，SSE 广播后所有前端页面立即生效。</p>' +
+    PERF_PROFILES.map((p) =>
+      '<div class="fld"><div class="fld-label" style="width:190px">' +
+        '<label style="display:flex;align-items:center;gap:7px;cursor:pointer">' +
+        '<input type="radio" name="perfProfile" value="' + p.id + '"' +
+          (p.id === profile ? " checked" : "") + ' style="-webkit-appearance:radio;appearance:radio;' +
+          'width:14px;height:14px;border-radius:99px;background:transparent;border-color:rgba(255,255,255,.3)">' +
+        '<span>' + esc(p.name) + '</span></label></div>' +
+      '<div class="fld-ctl"><span class="hint" style="color:var(--dim)">' + esc(p.desc) + '</span></div></div>'
+    ).join("") +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">空转降频</div>' +
+    '<p class="card-note">超过 30 秒没有任何 HTTP/SSE 请求时自动降频：hw 1.0→3.0s、agent 3.0→15.0s、' +
+    'proc 5.0→20.0s；有请求进来立刻退出降频并强制刷一帧。</p>' +
+    '<div class="fld"><div class="fld-label">启用空转降频<small>perf.idle_throttle</small></div>' +
+      '<div class="fld-ctl"><input type="checkbox" id="ckIdle"' + (idle ? " checked" : "") + '>' +
+      '<span class="hint">关闭后无论是否有人看都按全速采集</span></div></div>' +
+    '<p class="hint">当前状态：' + (rt.idle_mode ? '<b style="color:var(--warn)">降频中</b>' :
+      "正常") + '（空闲 ' + esc(String(rt.idle_seconds == null ? "—" : rt.idle_seconds)) + ' 秒）</p>' +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">运行时信息<span class="badge">只读</span></div>' +
+    '<p class="card-note">来自 GET /api/settings 的 runtime 字段，用于排障与定位配置文件。</p>' +
+    '<table class="rt-table">' + rtRows + '</table>' +
+  '</div>' +
+  '<div class="card">' +
+    '<div class="card-title">危险操作</div>' +
+    '<p class="card-note">恢复默认布局会把当前方向的模块顺序、启用状态与 w×h 全部重置为内置默认值。</p>' +
+    '<button class="btn danger" id="btnResetLayout" type="button">恢复默认布局</button>' +
+  '</div>';
+}
+function bindAdvanced() {
+  const box = $("secBody");
+  onSec("advanced", "change", (ev) => {
+    if (ev.target.name === "perfProfile") {
+      markDirty("advanced", "perf.profile", ev.target.value);
+    }
+  });
+  const ck = $("ckIdle");
+  if (ck) ck.addEventListener("change", () => markDirty("advanced", "perf.idle_throttle", ck.checked));
+  const rl = $("btnResetLayout");
+  if (rl) rl.addEventListener("click", async () => {
+    if (!confirm("把「" + (APP.layoutMode === "portrait" ? "竖屏" : "横屏") + "」的布局恢复为默认？\n这会立即写入 ui_state.json。")) return;
+    rl.disabled = true;
+    const r = await save("/api/ui/reset", { mode: APP.layoutMode });
+    rl.disabled = false;
+    if (r.ok) {
+      toast("默认布局已恢复", false);
+      APP.data.lay = {};
+      try { APP.data.layout = await apiGet("/api/ui/state"); } catch (_) {}
+      clearDirty("advanced");
+      paintSec("advanced");
+    }
+  });
+}
+
+/* ============================================================
+   13. 统一保存 / 重置
+   ============================================================ */
+async function flushSection() {
+  const sec = APP.sec;
+  if (!APP.dirty[sec]) { toast("本分区没有待保存的改动", false); return; }
+
+  if (sec === "layout") {
+    // 关键：先从服务端重拉一次，把「别的页面（中控墙 ⚏ / 另一个设置窗）刚写过的
+    // 改动」合并进来，再叠加本次只在本页做过的调整。
+    // 否则本页用的是打开时的旧快照，点保存会把别人的改动整片覆盖回旧值——
+    // 表现就是「点了保存不生效，要重新载入一次再改再存才生效」。
+    let base = curLayout();
+    try {
+      const fresh = await apiGet("/api/ui/state");
+      if (fresh && fresh.layouts && fresh.layouts[APP.layoutMode]) {
+        const remote = normLayout(fresh.layouts[APP.layoutMode]);
+        // 本页真正动过的模块才用本页的值，其余一律取服务端最新值
+        const touched = APP.touched[sec] || {};
+        const mods = {};
+        MODULE_IDS.forEach((id) => {
+          mods[id] = touched[id] ? base.mods[id] : remote.mods[id];
+        });
+        // 顺序同理：只有本页调过顺序才用本页顺序
+        const order = (touched.__order ? base.order : remote.order).slice();
+        base = { order: order, mods: mods };
+        APP.data.lay[APP.layoutMode] = base;
+      }
+    } catch (_) {}
+
+    const lay = base;
+    const mods = {};
+    lay.order.forEach((id) => {
+      mods[id] = { enabled: !!lay.mods[id].enabled, w: lay.mods[id].w, h: lay.mods[id].h };
+    });
+    const r = await save("/api/ui/state", { layout: { mode: APP.layoutMode, order: lay.order, mods: mods } });
+    if (r.ok) {
+      toast("布局已保存（revision " + (r.data.revision == null ? "?" : r.data.revision) + "）", false);
+      clearDirty(sec);
+      try { APP.data.layout = await apiGet("/api/ui/state"); } catch (_) {}
+      APP.data.lay = {};
+      APP.touched[sec] = {};
+      paintSec(sec);
+    }
+    return;
+  }
+  if (sec === "hardware" || sec === "messaging") {
+    const patch = APP.pend[sec] || {};
+    if (!Object.keys(patch).length) { clearDirty(sec); return; }
+    const r = await save("/api/settings", { patch: patch });
+    if (r.ok) {
+      const applied = r.data.applied || [];
+      toast("已保存 " + applied.length + " 项" +
+        (applied.length ? "：" + applied.slice(0, 6).join(", ") + (applied.length > 6 ? " …" : "") : ""), false);
+      clearDirty(sec);
+      if (r.data.config) {
+        APP.data.settings = APP.data.settings || {};
+        APP.data.settings.config = r.data.config;
+      } else {
+        APP.data.settings = null;
+        try { await getSettings(); } catch (_) {}
+      }
+      paintSec(sec);
+    }
+    return;
+  }
+  if (sec === "advanced") {
+    const p = APP.pend[sec] || {};
+    const perf = {};
+    if (p.perf && p.perf.profile != null) perf.profile = p.perf.profile;
+    if (p.perf && p.perf.idle_throttle != null) perf.idle_throttle = p.perf.idle_throttle;
+    if (!Object.keys(perf).length) { clearDirty(sec); return; }
+    const r = await save("/api/ui/state", { perf: perf });
+    if (r.ok) {
+      toast("已保存：" + Object.keys(perf).join(", "), false);
+      clearDirty(sec);
+      try { APP.data.layout = await apiGet("/api/ui/state"); } catch (_) {}
+      paintSec(sec);
+    }
+    return;
+  }
+  toast("本分区改动即时生效，无需保存", false);
+  clearDirty(sec);
+}
+
+async function resetSection() {
+  const sec = APP.sec;
+  clearDirty(sec);
+  if (sec === "layout") {
+    APP.data.lay = {};
+    try { APP.data.layout = await apiGet("/api/ui/state"); } catch (_) {}
+  } else if (sec === "hardware" || sec === "messaging" || sec === "advanced") {
+    APP.data.settings = null;
+    APP.data.layout = null;
+    try { await getSettings(); } catch (_) {}
+    try { APP.data.layout = await apiGet("/api/ui/state"); } catch (_) {}
+  } else if (sec === "agents") {
+    await reloadCatalog(); await reloadManifest();
+  } else if (sec === "voice") {
+    await reloadVoice();
+    return;
+  } else if (sec === "weather") {
+    await refreshWeather();
+    return;
+  }
+  paintSec(sec);
+  toast("已从服务端重新载入本页", false);
+}
+
+/* ============================================================
+   14. 宿主状态同步 / 启动
+   ============================================================ */
+function syncHostUi() {
+  /* 把宿主推来的状态回填到控件（只在对应分区可见时生效） */
+  const h = APP.host;
+  if (APP.sec === "appearance") {
+    if (h.theme) {
+      const grid = $("themeGrid");
+      if (grid) grid.querySelectorAll(".theme-sw").forEach((b) =>
+        b.classList.toggle("active", b.dataset.theme === h.theme));
+    }
+    if (typeof h.opacity === "number" && $("opRange")) {
+      const pct = Math.round(h.opacity * 100);
+      $("opRange").value = String(pct);
+      if ($("opVal")) $("opVal").textContent = pct + "%";
+    }
+    if (typeof h.locked === "boolean" && $("ckLock")) $("ckLock").checked = h.locked;
+    if (typeof h.autostart === "boolean" && $("ckAuto")) $("ckAuto").checked = h.autostart;
+  }
+  if (APP.sec === "window") {
+    if (typeof h.scale === "number" && $("scRange")) {
+      const v = clampScaleLocal(h.scale);
+      $("scRange").value = String(v);
+      if ($("scVal")) $("scVal").textContent = Math.round(v * 100) + "%";
+    }
+    if (h.mode) {
+      const seg = $("segShape");
+      if (seg) seg.querySelectorAll("[data-shape]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.shape === h.mode));
+    }
+  }
+}
+
+function bindHostMessages() {
+  if (!IN_HOST) return;
+  window.chrome.webview.addEventListener("message", (ev) => {
+    let msg = ev.data;
+    if (typeof msg === "string") { try { msg = JSON.parse(msg); } catch (_) { return; } }
+    if (!msg || msg.type !== "state") return;
+    if (msg.mode) APP.host.mode = msg.mode;
+    if (msg.theme) APP.host.theme = msg.theme;
+    if (typeof msg.scale === "number") APP.host.scale = msg.scale;
+    if (typeof msg.opacity === "number") APP.host.opacity = msg.opacity;
+    if (typeof msg.locked === "boolean") APP.host.locked = msg.locked;
+    if (typeof msg.autostart === "boolean") APP.host.autostart = msg.autostart;
+    syncHostUi();
+  });
+}
+
+function boot() {
+  buildNav();
+  bindHostMessages();
+
+  /* 全局一次性委托：按当前分区把事件派发给 SEC_EV 里登记的处理函数 */
+  ["click", "change", "input"].forEach((type) => {
+    $("secBody").addEventListener(type, (ev) => {
+      const list = SEC_EV[type][APP.sec];
+      if (!list || !list.length) return;
+      list.forEach((fn) => {
+        try { fn(ev); } catch (e) { if (window.console) console.error(e); }
+      });
+    });
+  });
+
+  $("titleBar").addEventListener("mousedown", (ev) => {
+    if (ev.button === 0 && !ev.target.closest("button")) postHost({ type: "drag_start" });
+  });
+  $("btnClose").addEventListener("click", () => {
+    if (IN_HOST) postHost({ type: "close" });
+    else window.close();
+  });
+  $("btnReload").addEventListener("click", () => {
+    APP.loaded = {}; APP.data = {}; APP.pend = {}; APP.dirty = {};
+    settingsPromise = null;
+    switchSec(APP.sec);
+  });
+  $("btnSave").addEventListener("click", async () => {
+    $("btnSave").disabled = true;
+    try { await flushSection(); } finally { renderFoot(); }
+  });
+  $("btnResetSec").addEventListener("click", async () => {
+    if (APP.dirty[APP.sec] && !confirm("放弃本分区未保存的改动并从服务端重新载入？")) return;
+    await resetSection();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      $("btnSave").click();
+    }
+    if (ev.key === "Escape" && IN_HOST) postHost({ type: "close" });
+  });
+
+  switchSec("appearance");
+  connectUiStream();
+}
+
+/* 订阅 /api/stream 的 ui 事件：别的页面（中控墙 ⚏、另一个设置窗）改了布局 /
+   性能档时，本页要跟着刷新缓存，否则会用打开时的旧快照去覆盖别人的改动。
+   本页有未保存改动时不覆盖，只提示「服务端已更新」。 */
+function connectUiStream() {
+  if (typeof EventSource === "undefined") return;
+  let es;
+  try { es = new EventSource(apiUrl("/api/stream")); } catch (_) { return; }
+
+  es.addEventListener("ui", async (e) => {
+    let kind = "";
+    try { kind = (JSON.parse(e.data) || {}).kind || ""; } catch (_) {}
+
+    // 本分区正在编辑时不要动它的数据，避免吞掉用户没保存的改动
+    const busy = APP.dirty[APP.sec];
+
+    if (kind === "layout" || kind === "perf") {
+      if (busy) {
+        // 只更新另一侧缓存，等用户保存时 flushSection 会重新合并
+        return;
+      }
+      try {
+        const st = await apiGet("/api/ui/state");
+        APP.data.layout = st;
+        APP.data.lay = {};
+        APP.loaded.layout = true;
+        if (APP.sec === "layout") paintSec("layout");
+        if (APP.sec === "advanced") paintSec("advanced");
+      } catch (_) {}
+      return;
+    }
+
+    if (kind === "agents" || kind === "avatars") {
+      if (busy) return;
+      try {
+        const [cat, man] = await Promise.all([
+          apiGet("/api/agents/catalog").catch(() => null),
+          apiGet("/avatars/manifest.json").catch(() => null),
+        ]);
+        if (cat) APP.data.catalog = cat;
+        if (man) APP.data.manifest = man;
+        APP.loaded.agents = !!cat;
+        APP.loaded.voice = false;
+        if (APP.sec === "agents") paintSec("agents");
+        if (APP.sec === "voice") APP.loaded.voice = false;
+      } catch (_) {}
+      return;
+    }
+
+    if (kind === "sounds") {
+      if (busy) return;
+      APP.loaded.voice = false;
+      if (APP.sec === "voice") { APP.loaded.voice = false; switchSec("voice"); }
+    }
+  });
+
+  es.onerror = () => {
+    // 服务端重启 / 断线：静默重连，不打扰用户
+    if (es) { try { es.close(); } catch (_) {} es = null; }
+    setTimeout(connectUiStream, 3000);
+  };
+}
+boot();
+</script>
+</body>
+</html>

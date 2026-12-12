@@ -30,15 +30,18 @@
 
 import argparse
 import atexit
+import base64
 import collections
 import ctypes
 import ctypes.wintypes as wintypes
+import glob as globmod
 import gzip
 import io
 import json
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -57,7 +60,7 @@ except ImportError:
     sys.stderr.write("缺少 psutil，请先执行：python -m pip install psutil\n")
     raise SystemExit(1)
 
-from agent_bus import AgentBus, DEFAULT_MESSAGING_CONFIG
+from agent_bus import AgentBus, DEFAULT_MESSAGING_CONFIG, build_adapter_registry
 from mcp_manager import McpManager
 
 def _resolve_base_dir():
@@ -78,11 +81,41 @@ def _resolve_base_dir():
 
 BASE_DIR = _resolve_base_dir()
 CONFIG_PATH = BASE_DIR / "config.json"
+CONFIG_BAK_PATH = BASE_DIR / "config.json.bak"
 DASHBOARD_PATH = BASE_DIR / "dashboard.html"
 PID_PATH = BASE_DIR / "server.pid"
 LOG_PATH = BASE_DIR / "server.log"
 PORT_PATH = BASE_DIR / "server.port"
 SOUNDS_DIR = BASE_DIR / "sounds"
+AVATARS_DIR = BASE_DIR / "avatars"
+AVATAR_MANIFEST_PATH = AVATARS_DIR / "manifest.json"
+SOUNDS_PREFS_PATH = SOUNDS_DIR / "prefs.json"
+UI_STATE_PATH = BASE_DIR / "ui_state.json"
+DATA_PATH = BASE_DIR / "portrait_data.json"
+HOST_STATE_PATH = BASE_DIR / "widget-host.json"
+
+# 空转降频：任意 HTTP/SSE 请求都会刷新 Handler.last_client_ts，超过该秒数即视为空闲。
+# 空闲时把三条采集/推送环路的间隔放宽（hw 1→3s、agent 3→15s、proc 5→20s），
+# 有请求进来立刻恢复并把当前这一轮拉一次，避免用户看到停顿。
+IDLE_AFTER_SEC = 30.0
+IDLE_INTERVALS = {"hw": 3.0, "agent": 15.0, "proc": 20.0}
+
+# 上传类接口的统一约束（见 docs/settings-api.md §5）
+UPLOAD_MAX_BYTES = 4 * 1024 * 1024
+AVATARS_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+AVATAR_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+AVATAR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+AVATAR_ITEM_ROLES = ("avatar", "led")  # manifest 里两个图片槽位
+CLIENT_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,23}$")
+LANG_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,7}$")
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+# 布局模块注册表（契约 §3 固定 12 个，顺序即默认渲染顺序）
+UI_MODULES = (
+    "hero", "kpi", "waves", "sensors", "io", "vram",
+    "cputop", "agents", "notes", "mcp", "prompts", "clipboard",
+)
+UI_MODES = ("portrait", "landscape")
 
 # MCP 互通历史的界面快照上限。三处（/api/summary、SSE、/api/msg/history）必须同值：
 # 早前 summary=15 而 SSE=30 的不一致，会让首屏多出来的旧消息被误判为新消息。
@@ -239,6 +272,520 @@ def load_config():
         paths["dsh_sessions"] = str((Path(dsh_home) if dsh_home else (home / ".dsh")) / "sessions")
 
     return cfg
+
+
+# ============================================================
+# 设置中心：config.json 写通道（契约 §2）
+# ============================================================
+
+# 数值型键的夹取区间。越界一律夹到边界并回执实际生效值，不报错（契约 §2 表格）。
+_CFG_INTERVALS = {
+    "hw_interval": (0.3, 10.0),
+    "agent_interval": (1.0, 60.0),
+    "proc_interval": (1.0, 120.0),
+    "sensor_interval": (1.0, 60.0),
+    "disk_interval": (5.0, 300.0),
+    "top_processes": (3, 30),
+}
+
+# thresholds.* 中语义特殊的三个（分钟/秒）走单独区间，其余统一 0~100
+_TH_SPECIAL = {
+    "working_seconds": (5, 3600),
+    "stuck_minutes": (1, 180),
+    "ended_minutes": (1, 720),
+}
+
+# 顶层白名单：只有这 8 个标量键可以直接写，其余走子表（thresholds/paths/messaging/cards）
+_CFG_TOP_KEYS = (
+    "host", "port", "open_browser",
+    "hw_interval", "agent_interval", "proc_interval", "sensor_interval", "disk_interval",
+    "top_processes",
+)
+_CFG_DICT_TABLES = ("thresholds", "paths", "messaging")
+_CFG_NEEDS_RESTART = ("host", "port")
+
+
+def _clamp(value, lo, hi, want_int=False):
+    """把 value 夹到 [lo, hi]；无法转成数字时返回 None（由调用方拒绝）。"""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    if f != f:  # NaN
+        return None
+    f = min(max(f, float(lo)), float(hi))
+    return int(round(f)) if want_int else f
+
+
+def _save_json_atomic(path, payload, indent=2, backup=None):
+    """原子写 JSON：先落 .tmp 再 os.replace，任何异常都不留半截文件。
+
+    backup 给定时先把现有目标文件复制一份（写失败时用户仍有旧文件可用）。
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        if backup is not None and path.exists():
+            try:
+                shutil.copy2(path, backup)
+            except Exception as exc:
+                log("备份 %s 失败（继续写入）：%s" % (Path(backup).name, exc), "WARN")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=indent), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:
+        log("写入 %s 失败：%s" % (path.name, exc), "ERROR")
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        return False
+
+
+def save_config_patch(cfg, patch):
+    """把 patch 应用到 cfg 并原子落盘，返回 (applied, needs_restart, rejected)。
+
+    - 白名单：不在 config.json 已知键内的路径一律进 rejected；
+    - 夹取：数值越界夹到边界，回执的是【实际生效值】，不报错；
+    - host/port 只写盘并进 needs_restart（监听地址只能启动时决定），其余热生效。
+    """
+    applied, needs_restart, rejected = [], [], []
+    if not isinstance(patch, dict) or not patch:
+        return applied, needs_restart, ["<空 patch>"]
+
+    changes = {}   # 扁平化后的 "阈值.键" -> 新值，最后统一写回
+
+    for key, value in patch.items():
+        if key in _CFG_DICT_TABLES:
+            # 子表逐键校验，未列出的键直接拒绝（避免把未知字段写进 config.json）
+            if not isinstance(value, dict):
+                rejected.append(key)
+                continue
+            if key == "messaging":
+                # /api/settings 返回的是合并默认值后的 messaging，前端大概率整块回传；
+                # 因此「已知键」取 config.json 现有键 ∪ DEFAULT_MESSAGING_CONFIG 键。
+                known_sub = set(cfg.get(key) or {}) | set(DEFAULT_MESSAGING_CONFIG)
+            else:
+                known_sub = set(cfg.get(key) or {})
+            for sub, sval in value.items():
+                dotted = "%s.%s" % (key, sub)
+                if sub not in known_sub:
+                    rejected.append(dotted)
+                    continue
+                if key == "thresholds":
+                    lo, hi = _TH_SPECIAL.get(sub, (0, 100))
+                    got = _clamp(sval, lo, hi, want_int=True)
+                elif key == "paths":
+                    if not isinstance(sval, str):
+                        rejected.append(dotted)
+                        continue
+                    got = _expand_home(sval).strip()[:1024]
+                else:  # messaging：结构自由，原样接收（AgentBus 自己会做默认值合并）
+                    got = sval
+                if got is None:
+                    rejected.append(dotted)
+                    continue
+                changes[dotted] = (key, sub, got)
+            continue
+
+        if key == "cards":
+            if not isinstance(value, list):
+                rejected.append(key)
+                continue
+            clean = []
+            for item in value:
+                if (isinstance(item, dict) and isinstance(item.get("id"), str)
+                        and item["id"].strip() and len(item["id"]) <= 40):
+                    clean.append({"id": item["id"].strip()[:40], "enabled": bool(item.get("enabled", True))})
+                else:
+                    rejected.append("cards[]")
+            changes[key] = (None, None, clean[:64])
+            continue
+
+        if key not in _CFG_TOP_KEYS:
+            rejected.append(key)
+            continue
+
+        if key == "host":
+            got = value.strip()[:128] if isinstance(value, str) else None
+            if not got:
+                rejected.append(key)
+                continue
+        elif key == "port":
+            got = _clamp(value, 1, 65535, want_int=True)
+            if got is None:
+                rejected.append(key)
+                continue
+        elif key == "open_browser":
+            got = bool(value)
+        else:
+            lo, hi = _CFG_INTERVALS[key]
+            got = _clamp(value, lo, hi, want_int=(key == "top_processes"))
+            if got is None:
+                rejected.append(key)
+                continue
+        changes[key] = (None, None, got)
+
+    # 契约 §2 第 1 条：未知键进 rejected 数组并【整体】返回 400 —— 一个未知键就整体不落盘，
+    # 避免出现「一半写进去、一半被拒」的半途状态，前端重试时也无从判断实际生效了什么。
+    if rejected:
+        return [], [], rejected
+
+    for path_key, (table, sub, got) in changes.items():
+        if table is None:
+            cfg[path_key] = got
+        else:
+            cfg.setdefault(table, {})[sub] = got
+        applied.append(path_key)
+        if path_key in _CFG_NEEDS_RESTART:
+            needs_restart.append(path_key)
+
+    if applied:
+        # 落盘用 patch 合并后的 cfg：与内存保持同一份，避免重启后行为不一致
+        if not _save_json_atomic(CONFIG_PATH, cfg, backup=CONFIG_BAK_PATH):
+            return [], [], applied  # 写盘失败：全部当作未生效
+        log("设置已更新：%s%s" % (
+            ", ".join(applied[:12]) + ("…" if len(applied) > 12 else ""),
+            "（需重启：%s）" % ",".join(needs_restart) if needs_restart else "",
+        ))
+    return applied, needs_restart, rejected
+
+
+# ============================================================
+# 布局与模块（ui_state.json）—— 契约 §3
+# ============================================================
+
+# 12 个模块的默认 w×h。取值刻意对齐当前 portrait.html 的实际视觉：
+# hero/kpi/waves/mcp 各占满 12 列，sensors+io、vram+cputop、prompts+clipboard 两两一行，
+# agents+notes 一行。这样 ui_state.json 尚未生成时首屏与改造前基本一致。
+_UI_DEFAULT_MODS = {
+    "hero":      {"enabled": True, "w": 12, "h": 14},
+    "kpi":       {"enabled": True, "w": 12, "h": 11},
+    "waves":     {"enabled": True, "w": 12, "h": 9},
+    "sensors":   {"enabled": True, "w": 6,  "h": 12},
+    "io":        {"enabled": True, "w": 6,  "h": 12},
+    "vram":      {"enabled": True, "w": 6,  "h": 10},
+    "cputop":    {"enabled": True, "w": 6,  "h": 10},
+    "agents":    {"enabled": True, "w": 7,  "h": 40},
+    "notes":     {"enabled": True, "w": 5,  "h": 40},
+    "mcp":       {"enabled": True, "w": 12, "h": 22},
+    "prompts":   {"enabled": True, "w": 6,  "h": 18},
+    "clipboard": {"enabled": True, "w": 6,  "h": 18},
+}
+
+UI_PERF_PROFILES = ("high", "balanced", "eco")
+
+
+def ui_default_layout():
+    return {
+        "order": list(UI_MODULES),
+        "mods": {m: dict(v) for m, v in _UI_DEFAULT_MODS.items()},
+    }
+
+
+def ui_default_state():
+    return {
+        "version": 1,
+        "layouts": {mode: ui_default_layout() for mode in UI_MODES},
+        "agents": {"custom": [], "visible": {}},
+        "perf": {"profile": "balanced", "idle_throttle": True},
+    }
+
+
+def _ui_norm_layout(raw, fallback):
+    """把一份 layout 规范成 {order, mods}：补全缺失模块、夹取 w/h、去重。"""
+    base_order = list(fallback.get("order") or UI_MODULES)
+    base_mods = fallback.get("mods") or {}
+
+    order = []
+    seen = set()
+    for mid in (raw.get("order") if isinstance(raw, dict) else None) or []:
+        mid = str(mid).strip()
+        if mid in _UI_DEFAULT_MODS and mid not in seen:
+            seen.add(mid)
+            order.append(mid)
+    # 缺失的模块自动补到末尾（契约 §3 校验要求）
+    for mid in base_order:
+        if mid not in seen:
+            seen.add(mid)
+            order.append(mid)
+
+    mods = {}
+    raw_mods = raw.get("mods") if isinstance(raw, dict) else None
+    for mid in _UI_DEFAULT_MODS:
+        dflt = dict(base_mods.get(mid) or _UI_DEFAULT_MODS[mid])
+        cur = raw_mods.get(mid) if isinstance(raw_mods, dict) else None
+        if not isinstance(cur, dict):
+            mods[mid] = dflt
+            continue
+        w = _clamp(cur.get("w", dflt["w"]), 1, 12, want_int=True)
+        h = _clamp(cur.get("h", dflt["h"]), 4, 200, want_int=True)
+        mods[mid] = {
+            "enabled": bool(cur.get("enabled", dflt.get("enabled", True))),
+            "w": w if w is not None else dflt["w"],
+            "h": h if h is not None else dflt["h"],
+        }
+    return {"order": order, "mods": mods}
+
+
+def _ui_norm_perf(raw, fallback=None):
+    fallback = fallback or {}
+    out = {
+        "profile": fallback.get("profile", "balanced"),
+        "idle_throttle": bool(fallback.get("idle_throttle", True)),
+    }
+    if isinstance(raw, dict):
+        p = str(raw.get("profile") or "").strip().lower()
+        if p in UI_PERF_PROFILES:
+            out["profile"] = p
+        if "idle_throttle" in raw:
+            out["idle_throttle"] = bool(raw.get("idle_throttle"))
+    return out
+
+
+def _ui_norm_custom_agents(raw, limit=50):
+    """自定义 Agent 定义过滤：只保留合法 id + 合法 discover 结构。"""
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("id") or "").strip()
+        if not CLIENT_ID_RE.match(aid) or any(x.get("id") == aid for x in out):
+            continue
+        out.append(_norm_agent_def(item))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _ui_norm_visible(raw, limit=200):
+    """「在看板中显示」开关表：{agent_id: bool}。
+
+    只保留键名合法的条目；没出现在表里的 Agent 由前端按默认规则判定
+    （available / 有会话 / 自定义 → 显示），这样新装的客户端不用手动登记。
+    """
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        aid = str(k or "").strip()
+        if not aid or not CLIENT_ID_RE.match(aid):
+            continue
+        out[aid] = bool(v)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _norm_agent_def(item):
+    """规范化一条自定义 Agent 定义（供 ui_state.json 与服务端扫描复用）。"""
+    disc = item.get("discover") if isinstance(item.get("discover"), dict) else {}
+    kind = str(disc.get("kind") or "none").strip().lower()
+    if kind not in ("jsonl", "mtime", "none"):
+        kind = "none"
+    paths = []
+    for p in (disc.get("paths") or [])[:8]:
+        s = str(p or "").strip()
+        if s:
+            paths.append(s[:512])
+    fields = {}
+    if isinstance(disc.get("fields"), dict):
+        for k in ("title", "text", "ts"):
+            v = str(disc["fields"].get(k) or "").strip()
+            if v:
+                fields[k] = v[:120]
+    return {
+        "id": str(item.get("id") or "").strip(),
+        "label": clean_text(item.get("label"), 40) or str(item.get("id") or ""),
+        "short": clean_text(item.get("short"), 12) or str(item.get("id") or "")[:6],
+        "color": str(item.get("color") or "#7cc4fa")[:9],
+        "icon": str(item.get("icon") or "")[:160],
+        "cli_dispatch": bool(item.get("cli_dispatch")),
+        "avatar": str(item.get("avatar") or "")[:160],
+        "voice_dir": str(item.get("voice_dir") or "")[:160],
+        "tier": "custom",
+        "origin": "custom",
+        "discover": {"kind": kind, "paths": paths, "fields": fields},
+    }
+
+
+def load_ui_state():
+    """读 ui_state.json。
+
+    - 文件缺失 → 返回内置默认，且【不写盘】（契约 §3）
+    - 文件损坏 → 记 WARN 返回默认，且【不覆盖用户文件】
+    """
+    default = ui_default_state()
+    if not UI_STATE_PATH.exists():
+        return default
+    try:
+        # utf-8-sig：与 config.json 一样兼容 PowerShell 写出的 BOM
+        raw = json.loads(UI_STATE_PATH.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        log("ui_state.json 解析失败，本次使用默认布局（不改动该文件）：%s" % exc, "WARN")
+        return default
+    if not isinstance(raw, dict):
+        log("ui_state.json 根节点不是对象，本次使用默认布局（不改动该文件）", "WARN")
+        return default
+
+    out = ui_default_state()
+    ver = _clamp(raw.get("version"), 1, 9999, want_int=True)
+    out["version"] = ver or 1
+
+    raw_layouts = raw.get("layouts") if isinstance(raw.get("layouts"), dict) else {}
+    for mode in UI_MODES:
+        out["layouts"][mode] = _ui_norm_layout(raw_layouts.get(mode), ui_default_layout())
+
+    raw_agents = raw.get("agents") if isinstance(raw.get("agents"), dict) else {}
+    out["agents"]["custom"] = _ui_norm_custom_agents(raw_agents.get("custom"))
+    out["agents"]["visible"] = _ui_norm_visible(raw_agents.get("visible"))
+
+    out["perf"] = _ui_norm_perf(raw.get("perf"))
+    return out
+
+
+def save_ui_state(data):
+    """原子写 ui_state.json；失败返回 False 且不改动原文件。"""
+    return _save_json_atomic(UI_STATE_PATH, data)
+
+
+class UIStateStore:
+    """ui_state.json 的内存视图 + 单调 revision（供 SSE `event: ui` 使用）。"""
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else UI_STATE_PATH
+        self.lock = threading.RLock()
+        self.data = load_ui_state()
+        self.revision = 0
+        self.kind = "layout"
+        self._dirty_ts = 0.0
+
+    # ---------- 读 ----------
+    def get(self):
+        with self.lock:
+            return json.loads(json.dumps(self.data))
+
+    def layouts(self):
+        with self.lock:
+            return json.loads(json.dumps(self.data.get("layouts") or {}))
+
+    def perf(self):
+        with self.lock:
+            return dict(self.data.get("perf") or {})
+
+    def custom_agents(self):
+        with self.lock:
+            return [dict(a) for a in (self.data.get("agents") or {}).get("custom", [])]
+
+    def visible_agents(self):
+        """「在看板中显示」开关表；未登记的 Agent 由调用方按默认规则判断。"""
+        with self.lock:
+            return dict((self.data.get("agents") or {}).get("visible") or {})
+
+    def idle_throttle_enabled(self):
+        with self.lock:
+            return bool((self.data.get("perf") or {}).get("idle_throttle", True))
+
+    # ---------- 写 ----------
+    def _commit(self, kind):
+        """落盘 + revision 自增。返回 revision；写盘失败返回 None。"""
+        self.revision += 1
+        self.kind = kind
+        self._dirty_ts = time.time()
+        if not save_ui_state(self.data):
+            self.revision -= 1
+            return None
+        return self.revision
+
+    def update(self, payload):
+        """局部更新。返回 (revision, error)。error 非空时 status 用 400。"""
+        with self.lock:
+            changed_kind = None
+
+            layout = payload.get("layout")
+            if layout is not None:
+                if not isinstance(layout, dict):
+                    return None, "layout 必须是对象"
+                mode = str(layout.get("mode") or "").strip().lower()
+                if mode not in UI_MODES:
+                    return None, "mode 只接受 portrait / landscape"
+                cur = self.data["layouts"].get(mode) or ui_default_layout()
+                # 允许只传 order 或只传 mods：缺的沿用当前值
+                merged = {
+                    "order": layout.get("order", cur.get("order")),
+                    "mods": layout.get("mods", cur.get("mods")),
+                }
+                self.data["layouts"][mode] = _ui_norm_layout(merged, cur)
+                changed_kind = "layout"
+
+            perf = payload.get("perf")
+            if perf is not None:
+                if not isinstance(perf, dict):
+                    return None, "perf 必须是对象"
+                merged_perf = dict(self.data.get("perf") or {})
+                merged_perf.update(
+                    {k: v for k, v in perf.items() if k in ("profile", "idle_throttle")}
+                )
+                self.data["perf"] = _ui_norm_perf(merged_perf, self.data.get("perf"))
+                changed_kind = changed_kind or "perf"
+
+            agents = payload.get("agents")
+            if agents is not None:
+                if not isinstance(agents, dict):
+                    return None, "agents 只接受 { custom: [...] } 或 { visible: {...} }"
+                if "custom" in agents:
+                    self.data["agents"]["custom"] = _ui_norm_custom_agents(agents.get("custom"))
+                    changed_kind = "agents"
+                if "visible" in agents:
+                    cur_vis = dict((self.data.get("agents") or {}).get("visible") or {})
+                    cur_vis.update(_ui_norm_visible(agents.get("visible")))
+                    self.data["agents"]["visible"] = cur_vis
+                    changed_kind = changed_kind or "agents"
+
+            ver = _clamp(payload.get("version"), 1, 9999, want_int=True)
+            if ver:
+                self.data["version"] = ver
+
+            if changed_kind is None:
+                return None, "没有可更新的字段（layout / perf / agents）"
+            rev = self._commit(changed_kind)
+            if rev is None:
+                return None, "ui_state.json 写入失败"
+            return rev, None
+
+    def reset(self, mode=None):
+        """恢复默认布局；mode 为空时竖横屏全部恢复。返回 (revision, error)。"""
+        with self.lock:
+            if mode:
+                mode = str(mode).strip().lower()
+                if mode not in UI_MODES:
+                    return None, "mode 只接受 portrait / landscape"
+                self.data["layouts"][mode] = ui_default_layout()
+            else:
+                for m in UI_MODES:
+                    self.data["layouts"][m] = ui_default_layout()
+            rev = self._commit("layout")
+            if rev is None:
+                return None, "ui_state.json 写入失败"
+            return rev, None
+
+    def set_custom_agents(self, items, kind="agents"):
+        """整体替换自定义 Agent 列表（供 /api/agents/defs 使用）。"""
+        with self.lock:
+            self.data["agents"]["custom"] = _ui_norm_custom_agents(items)
+            rev = self._commit(kind)
+            return rev, list(self.data["agents"]["custom"])
+
+    def bump(self, kind):
+        """仅递增 revision（头像/语音等不落在 ui_state.json 的变更用）。"""
+        with self.lock:
+            self.revision += 1
+            self.kind = kind
+            return self.revision
 
 
 def parse_ts(text):
@@ -905,6 +1452,8 @@ class HardwareCollector:
         self.version = 0
 
         self._procs = {}
+        self._top_candidates = []    # 进程 Top 轮询候选集（见 _scan_top）
+        self._top_refresh_ts = 0.0   # 上次全量刷新的时间戳
         self._last_io = None
         self._last_net = None
         self._last_ts = None
@@ -929,8 +1478,13 @@ class HardwareCollector:
         self._gpu_engine = _GpuEngineUtil()
         self._cpu_utility = _CpuUtility()
         self._last_net_nics = None
+        self._nics_cache = None          # (网卡名元组, 计算时间, 结果)，30 秒有效
+        self._freq_cache = None          # (时间, freq_dict)，10 秒有效
         self._history = collections.deque(maxlen=120)
         self._boot = psutil.boot_time()
+        # 空转降频：任意 HTTP 请求刷新 Handler.last_client_ts，这里按它决定 hw 间隔
+        self.idle_state = None           # 由 main() 注入的 IdleState
+        self.interval_override = None    # 当前生效的 override，供 SSE 相位对齐
 
         # 静态主机信息只取一次
         self._sys_static = {
@@ -1238,63 +1792,110 @@ class HardwareCollector:
 
     # ---------- 进程 Top ----------
     def _scan_top(self, n):
-        seen = set()
-        fresh = set()
-        for p in psutil.process_iter(["pid", "name"]):
-            pid = p.info["pid"]
-            if pid == 0:
+        """取 CPU 占用最高的 n 个进程。
+
+        性能（实测数据，本机 RTX3090/24 逻辑核/约 346 进程）：
+          - process_iter(["pid","name"])      9 ms   ← psutil 唯一走快路径的组合
+          - 全量 cpu_percent(None)          811 ms   ← 每进程一次系统调用
+          - 全量 memory_info()              975 ms   ← 同样每进程一次系统调用
+        一旦在 process_iter 的 attrs 里要 cpu_times/create_time，耗时直接变
+        900ms（psutil 会为每个进程打开句柄）。按 proc_interval=5s 计算，
+        这段就吃掉 16% 单核，是整条采集链最大的热点（老代码同样如此）。
+
+        因此：
+          1. 用 pid/name 快照（9ms）维护存活集合，顺带回收已退出进程；
+          2. 「候选集」每 PROC_REFRESH_SEC 秒做一次全量 cpu_percent 刷新，
+             两次刷新之间只轮询候选集里的进程（TOP_POLL 个），把 811ms
+             摊薄到 ~30s 一次；
+          3. memory_info() 只对最终 top n 调用（8 个 ≈ 20ms）。
+        代价是「谁进 top」最多晚 30s 才反映，但显示数值仍是 5s 内真值。
+        """
+        try:
+            snapshot = list(psutil.process_iter(["pid", "name"]))
+        except Exception:
+            return []
+        ncpu = self._ncpu or 1
+        now = time.time()
+        refresh_due = (now - self._top_refresh_ts) >= PROC_REFRESH_SEC or not self._top_candidates
+
+        # 维护 pid -> Process（name 很便宜，直接取）
+        alive = set()
+        names = {}
+        for p in snapshot:
+            try:
+                pid = p.info["pid"]
+                if pid == 0:
+                    continue
+                alive.add(pid)
+                names[pid] = p.info.get("name") or "?"
+            except Exception:
                 continue
-            seen.add(pid)
             if pid not in self._procs:
                 self._procs[pid] = p
-                fresh.add(pid)
-                try:
-                    p.cpu_percent(None)
-                except Exception:
-                    pass
+                # 全量刷新那一轮本来就会给所有进程取一次 cpu_percent，
+                # 这里再 prime 一次等于白花 800ms，所以只在非刷新轮 prime。
+                if not refresh_due:
+                    try:
+                        p.cpu_percent(None)   # 建立基准样本（新进程这轮会是 0）
+                    except Exception:
+                        self._procs.pop(pid, None)
         for pid in list(self._procs):
-            if pid not in seen:
+            if pid not in alive:
                 self._procs.pop(pid, None)
+
+        # 到点做一次全量刷新，重建候选集；否则只轮询已有候选集
+        if refresh_due:
+            poll = list(self._procs.keys())
+        else:
+            poll = [pid for pid in self._top_candidates if pid in self._procs]
 
         rows = []
-        for pid, p in list(self._procs.items()):
-            if pid in fresh:
+        for pid in poll:
+            p = self._procs.get(pid)
+            if p is None:
                 continue
             try:
-                cpu = p.cpu_percent(None) / self._ncpu
+                cpu = p.cpu_percent(None) / ncpu
             except Exception:
                 self._procs.pop(pid, None)
                 continue
-            rows.append((cpu, pid, p))
+            rows.append((cpu, pid, names.get(pid) or "?", p))
         rows.sort(key=lambda r: r[0], reverse=True)
 
+        if refresh_due:
+            # 全量刷新：把本轮算出的头部 pid 作为下 30 秒的轮询候选集
+            self._top_candidates = [pid for _, pid, _, _ in rows[:TOP_POLL]]
+            self._top_refresh_ts = now
+
         out = []
-        for cpu, pid, p in rows[:n]:
+        for cpu, pid, name, p in rows[:n]:
             try:
                 mem = p.memory_info().rss
-                name = p.name()
             except Exception:
-                continue
+                mem = 0
             out.append({
                 "pid": pid,
-                "name": name,
+                "name": name or "?",
                 "cpu": round(cpu, 1),
                 "mem_mb": round(mem / 1048576, 1),
             })
         return out
 
     def _proc_loop(self):
-        interval = float(self.cfg.get("proc_interval", 5.0) or 5.0)
+        # 每轮重读 interval / top_processes：设置中心改完立刻热生效，无需重启
         first = True
         while not self._stop.is_set():
             try:
-                top = self._scan_top(int(self.cfg.get("top_processes", 8)))
+                top = self._scan_top(int(self.cfg.get("top_processes", 8) or 8))
                 gprocs = self._vram_mon.scan(limit=8)
                 with self.lock:
                     self._top = top
                     self._gpu_procs = gprocs
             except Exception:
                 pass
+            interval = float(self.cfg.get("proc_interval", 5.0) or 5.0)
+            if self.idle_state is not None and self.idle_state.idle():
+                interval = max(interval, IDLE_INTERVALS["proc"])
             self._stop.wait(1.0 if first else interval)
             first = False
 
@@ -1307,7 +1908,16 @@ class HardwareCollector:
     _VIRT_NIC_EXACT = ("本地连接", "以太网 2", "以太网 3")
 
     def _physical_nics(self, per_nic):
-        """挑出物理网卡名。识别不了时返回空列表，由调用方回退到 psutil 合计。"""
+        """挑出物理网卡名。识别不了时返回空列表，由调用方回退到 psutil 合计。
+
+        结果按「网卡名集合」做 30 秒缓存：net_if_stats() 在 Windows 上要枚举
+        全部适配器，每秒调一次纯属浪费，而网卡拓扑几乎不会变。
+        """
+        key = tuple(sorted(per_nic))
+        now = time.time()
+        cached = self._nics_cache
+        if cached and cached[0] == key and (now - cached[1]) < 30.0:
+            return cached[2]
         names = []
         try:
             stats = psutil.net_if_stats()
@@ -1326,6 +1936,7 @@ class HardwareCollector:
             if st is not None and getattr(st, "mtu", 0) > 4000:
                 continue
             names.append(name)
+        self._nics_cache = (key, now, names)
         return names
 
     # ---------- 交换区：30 秒缓存 ----------
@@ -1410,9 +2021,14 @@ class HardwareCollector:
             cpu_util_src = "psutil"
         freq = None
         try:
-            f = psutil.cpu_freq()
-            if f:
-                freq = {"current": round(f.current, 0), "max": round(f.max, 0)}
+            # cpu_freq() 要读内核计数器，开销远大于其它项，而频率变化很慢：
+            # 10 秒缓存足够，且不影响「睿频」显示观感。
+            fc = self._freq_cache
+            if fc is None or (now - fc[0]) > 10.0:
+                f = psutil.cpu_freq()
+                fc = (now, ({"current": round(f.current, 0), "max": round(f.max, 0)} if f else None))
+                self._freq_cache = fc
+            freq = fc[1]
         except Exception:
             freq = None
 
@@ -1434,22 +2050,22 @@ class HardwareCollector:
         try:
             # 只统计物理网卡，排除回环 / 隧道 / 虚拟交换机，
             # 否则同一份流量会在「物理网卡」和「代理隧道」上各算一次。
-            net = psutil.net_io_counters()
+            # 只调一次 pernic=True：原来的 net_io_counters() 在 Windows 上同样要
+            # 枚举全部适配器，与 pernic 版本重复，合计值自己 sum 即可。
             per_nic = psutil.net_io_counters(pernic=True)
             real_nic = self._physical_nics(per_nic)
             if real_nic:
                 sent = sum(per_nic[k].bytes_sent for k in real_nic)
                 recv = sum(per_nic[k].bytes_recv for k in real_nic)
             else:
-                sent = net.bytes_sent if net else 0
-                recv = net.bytes_recv if net else 0
+                sent = sum(v.bytes_sent for v in per_nic.values())
+                recv = sum(v.bytes_recv for v in per_nic.values())
             if self._last_net_nics and dt > 0:
                 prev = self._last_net_nics
                 # 网卡上下线时用 max(0, ...) 防负数尖峰
                 up_bps = max(0, int((sent - prev[0]) / dt))
                 down_bps = max(0, int((recv - prev[1]) / dt))
             self._last_net_nics = (sent, recv)
-            self._last_net = net
             net_sent_total, net_recv_total = sent, recv
         except Exception:
             net_sent_total = net_recv_total = 0
@@ -1566,12 +2182,127 @@ class HardwareCollector:
         with self.lock:
             return self.version, self._snapshot_bytes
 
+    # ---------- 空转降频：每轮重读 interval，SSE 相位与采集节奏保持一致 ----------
+    def current_interval(self):
+        """当前生效的 hw 间隔（设置项 + 空闲降频叠加）。"""
+        try:
+            base = max(0.3, float(self.cfg.get("hw_interval", 1.0) or 1.0))
+        except (TypeError, ValueError):
+            base = 1.0
+        if self.idle_state is not None and self.idle_state.idle():
+            base = max(base, IDLE_INTERVALS["hw"])
+        return base
+
+    def sse_wait(self):
+        """SSE 等待时长：不短于 0.3s，空闲时放宽到 3s，避免 300ms 级空转。"""
+        return max(0.3, min(self.current_interval(), 3.0))
+
+
+# ============================================================
+# 空转降频（契约 §9）
+# ============================================================
+
+class IdleState:
+    """全局「最近一次客户端请求」时间戳，驱动空转降频与 runtime.idle_* 上报。
+
+    只有「页面/SSE 请求」算作活跃：像本服务自己的健康检查、托盘轮询一旦也算，
+    降频就永远不会触发。调用方通过 touch() 显式登记。
+    """
+
+    def __init__(self, enabled=True):
+        self.ts = time.time()
+        self._enabled = enabled
+        self._force = False   # 从空闲切回活跃的那一轮，强制立刻刷一帧
+        self._lock = threading.Lock()
+
+    def touch(self, activity=True):
+        """记录一次请求时间。activity=False 时不推进时间（仅用于强制刷新标记）。"""
+        with self._lock:
+            if activity:
+                was_idle = self.idle()
+                self.ts = time.time()
+                if was_idle:
+                    self._force = True
+            else:
+                self._force = True
+        # 立刻唤醒等待中的采集/推送线程，避免最长等满旧间隔。
+        # 这里只 notify，不抢锁执行采集，避免 HTTP 线程被采集拖慢。
+        try:
+            hw = Handler.hw
+            if hw is not None:
+                with hw.lock:
+                    hw.cond.notify_all()
+        except Exception:
+            pass
+
+    def idle_seconds(self):
+        return max(0.0, time.time() - self.ts)
+
+    def enabled(self):
+        return bool(self._enabled)
+
+    def set_enabled(self, flag):
+        self._enabled = bool(flag)
+        if not self._enabled:
+            self.touch(activity=False)
+
+    def idle(self):
+        """当前是否处于降频档（调用方仍可用 perf.idle_throttle 关掉该行为）。"""
+        if not self._enabled:
+            return False
+        return self.idle_seconds() > IDLE_AFTER_SEC
+
+    def take_force(self):
+        with self._lock:
+            f = self._force
+            self._force = False
+            return f
+
+
+# AgentBus 的消息快照编码缓存：SSE 每个连接每次 version 变化都要 dumps 一次
+# 56749B 的 messages，多页面同时打开时是纯重复劳动。这里按 version 缓存编码结果，
+# 接口保持兼容（snapshot() 行为不变，只是新增 get_bytes() 快路径）。
+_BUS_BYTES_CACHE = {"ver": -1, "limit": -1, "raw": b"{}"}
+_BUS_BYTES_LOCK = threading.Lock()
+
+
+def bus_bytes(bus, limit=MSG_SNAPSHOT_LIMIT):
+    """返回 (version, 已编码的 messages 快照字节)。version 未变则命中缓存。"""
+    ver = bus.version
+    with _BUS_BYTES_LOCK:
+        if _BUS_BYTES_CACHE["ver"] == ver and _BUS_BYTES_CACHE["limit"] == limit:
+            return ver, _BUS_BYTES_CACHE["raw"]
+    raw = json.dumps(bus.snapshot(limit=limit), ensure_ascii=False).encode("utf-8")
+    with _BUS_BYTES_LOCK:
+        _BUS_BYTES_CACHE["ver"] = bus.version
+        _BUS_BYTES_CACHE["limit"] = limit
+        _BUS_BYTES_CACHE["raw"] = raw
+    return ver, raw
+
 
 # ============================================================
 # Agent 采集（支持多客户端 + 全量解析缓存）
 # ============================================================
 
 STATUS_ORDER = ["working", "waiting", "stuck", "error", "lost", "idle", "ended"]
+
+# _jsonl_stats() 单次扫描的字节上限（约 8 MB）。超过只扫尾部。
+JSONL_SCAN_MAX_BYTES = 8 * 1024 * 1024
+
+# 自定义 Agent 扫描：每个定义最多取多少个文件、只读尾部多少字节
+GENERIC_MAX_FILES = 20
+GENERIC_TAIL_BYTES = 65536
+
+# 进程 Top：候选池大小与全量刷新周期。
+# psutil 的 cpu_percent/memory_info 是「每进程一次系统调用」的昂贵操作（实测
+# 全量分别 811ms / 975ms），所以把全量刷新间隔拉长到 60s，中途只轮询候选池。
+# 摊薄后约 811ms/60s ≈ 1.4% 单核，相比原先每 5s 全量（约 16%）下降一个数量级。
+TOP_POLL = 24
+PROC_REFRESH_SEC = 60.0
+
+# 天气刷新基础间隔与退避封顶（公网 API 长期超时时避免刷屏重试）
+WEATHER_BASE_SEC = 180.0
+WEATHER_MAX_SEC = 1800.0
 
 
 class AgentCollector:
@@ -1593,6 +2324,8 @@ class AgentCollector:
         self._review_at = {}       # agent_id -> completed timestamp (待验收提醒)
         self._events = []
         self._reports = {}
+        self._generic_warned = set()   # 已记录过 WARN 的自定义 Agent id，避免刷屏
+        self._dsh_cache = None         # dsh 会话候选目录缓存（见 _dsh_candidates）
 
     # ---------- 通用文件读工具 ----------
     @staticmethod
@@ -1634,15 +2367,24 @@ class AgentCollector:
         cached = self._file_cache.get(key)
         if cached and cached[0] == st.st_size and cached[1] == st.st_mtime:
             return cached[2]
+        # 单次扫描的字节上限：超大 trajectory 全量读完会拖慢整轮扫描（几 MB 起跳）。
+        # 超限时只统计尾部——行数/工具数会略偏小，但状态判定依赖的是"最后一条"，
+        # 而最后一条本来就从尾部取，实际观感不受影响。
+        scan_bytes = JSONL_SCAN_MAX_BYTES
+        truncated = st.st_size > scan_bytes
         lines = 0
         tool_calls = 0
         try:
             with open(path, "rb") as f:
+                if truncated:
+                    f.seek(st.st_size - scan_bytes)
                 for chunk in iter(lambda: f.read(1048576), b""):
                     lines += chunk.count(b"\n")
                     tool_calls += chunk.count(marker)
         except Exception:
             return None
+        if truncated:
+            lines += 1          # 被切掉的开头那一行的换行不计入，补 1 让计数更接近真实
         last = None
         tail = self._tail_lines(path, 65536)
         if tail:
@@ -1656,6 +2398,7 @@ class AgentCollector:
             "last": last,
             "mtime": st.st_mtime,
             "size": st.st_size,
+            "truncated": truncated,
         }
         self._file_cache[key] = (st.st_size, st.st_mtime, stats)
         return stats
@@ -2491,35 +3234,7 @@ class AgentCollector:
         root = Path(self.cfg["paths"].get("dsh_sessions") or "")
         if not root.is_dir():
             return []
-        candidates = []
-        try:
-            with os.scandir(root) as ws_it:
-                for ws in ws_it:
-                    if not ws.is_dir():
-                        continue
-                    try:
-                        with os.scandir(ws.path) as sd_it:
-                            for sd in sd_it:
-                                if not sd.is_dir() or not sd.name.startswith(("session-", "orchestrator-")):
-                                    continue
-                                # 按会话目录内真实轨迹文件 mtime 排序，避免 NTFS 目录 mtime 不刷新漏掉续聊会话
-                                best_mt = 0.0
-                                try:
-                                    with os.scandir(sd.path) as f_it:
-                                        for f in f_it:
-                                            if f.is_file() and f.name.endswith((".jsonl", ".jsonl.gz", ".jsonl.zstd", ".jsonl.zst")):
-                                                mt = f.stat().st_mtime
-                                                if mt > best_mt:
-                                                    best_mt = mt
-                                except OSError:
-                                    continue
-                                if best_mt > 0.0:
-                                    candidates.append((best_mt, Path(ws.path), Path(sd.path)))
-                    except OSError:
-                        continue
-        except Exception:
-            return []
-        candidates.sort(key=lambda x: x[0], reverse=True)
+        candidates = self._dsh_candidates(root)
         out = []
         seen_ids = set()
         for _, ws, sd in candidates[:20]:
@@ -2530,6 +3245,235 @@ class AgentCollector:
             if info and info["id"] not in seen_ids:
                 seen_ids.add(info["id"])
                 out.append(info)
+        return out
+
+    def _dsh_candidates(self, root):
+        """枚举 dsh 会话候选目录（按轨迹文件 mtime 倒序）。
+
+        这是本采集器最大的 CPU 热点：实测 21 个 workspace / 411 个 session 目录，
+        每轮全量 scandir + stat 要 74ms，按 agent_interval=3s 计算约 2.5% 单核，
+        纯属重复劳动——目录几分钟都不会变。
+
+        因此按「root 与各 workspace 目录的 mtime 组合」做缓存：
+        顶层或任一 workspace 目录 mtime 没变，就直接复用上一轮的候选表。
+        新增 session 必然改所属 workspace 目录的 mtime，所以不会漏。
+        """
+        sig = [("", self._dir_mtime(root))]
+        try:
+            with os.scandir(root) as ws_it:
+                ws_entries = [w for w in ws_it if w.is_dir()]
+        except Exception:
+            return []
+        for w in sorted(ws_entries, key=lambda x: x.name):
+            sig.append((w.name, self._dir_mtime(w.path)))
+        sig_key = tuple(sig)
+
+        if self._dsh_cache and self._dsh_cache.get("key") == sig_key:
+            return self._dsh_cache["data"]
+
+        candidates = []
+        for ws in ws_entries:
+            try:
+                with os.scandir(ws.path) as sd_it:
+                    for sd in sd_it:
+                        if not sd.is_dir() or not sd.name.startswith(("session-", "orchestrator-")):
+                            continue
+                        # 按会话目录内真实轨迹文件 mtime 排序，避免 NTFS 目录 mtime 不刷新漏掉续聊会话
+                        best_mt = 0.0
+                        try:
+                            with os.scandir(sd.path) as f_it:
+                                for f in f_it:
+                                    if f.is_file() and f.name.endswith((".jsonl", ".jsonl.gz", ".jsonl.zstd", ".jsonl.zst")):
+                                        mt = f.stat().st_mtime
+                                        if mt > best_mt:
+                                            best_mt = mt
+                        except OSError:
+                            continue
+                        if best_mt > 0.0:
+                            candidates.append((best_mt, Path(ws.path), Path(sd.path)))
+            except OSError:
+                continue
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        self._dsh_cache = {"key": sig_key, "data": candidates}
+        return candidates
+
+    @staticmethod
+    def _dir_mtime(path):
+        try:
+            return Path(path).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    # ---------- 5.5 自定义 Agent（ui_state.json.agents.custom 驱动） ----------
+    @staticmethod
+    def _dot_get(obj, dotted, default=None):
+        """按点号路径取值：a.b.c。中途缺字段返回 default。"""
+        cur = obj
+        for part in str(dotted or "").split("."):
+            if not part:
+                continue
+            if isinstance(cur, dict):
+                cur = cur.get(part)
+            elif isinstance(cur, list):
+                try:
+                    cur = cur[int(part)]
+                except (IndexError, ValueError):
+                    return default
+            else:
+                return default
+            if cur is None:
+                return default
+        return cur if cur is not None else default
+
+    def _generic_files(self, paths):
+        """展开 ~ 与 glob，按 mtime 取最新 GENERIC_MAX_FILES 个文件。"""
+        found = {}
+        home = str(Path.home())
+        for raw in (paths or [])[:8]:
+            s = str(raw or "").strip()
+            if not s:
+                continue
+            if s == "~" or s.startswith(("~/", "~\\")):
+                s = home + s[1:]
+            try:
+                if any(ch in s for ch in "*?["):
+                    for hit in globmod.iglob(s, recursive=True):
+                        p = Path(hit)
+                        try:
+                            if p.is_file():
+                                found[str(p)] = p
+                        except OSError:
+                            continue
+                else:
+                    p = Path(s)
+                    if p.is_dir():
+                        # 目录：只取一层文件，不做递归（避免误扫整个用户目录）
+                        try:
+                            with os.scandir(p) as it:
+                                for e in it:
+                                    try:
+                                        if e.is_file():
+                                            found[e.path] = Path(e.path)
+                                    except OSError:
+                                        continue
+                        except OSError:
+                            continue
+                    elif p.is_file():
+                        found[str(p)] = p
+            except Exception:
+                continue
+        pairs = []
+        for p in found.values():
+            try:
+                pairs.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        pairs.sort(key=lambda x: x[0], reverse=True)
+        return [p for _, p in pairs[:GENERIC_MAX_FILES]]
+
+    def _generic_session(self, adef, path):
+        """解析单个文件为一条与内置扫描器同构的会话 dict。"""
+        st = path.stat()
+        kind = (adef.get("discover") or {}).get("kind") or "none"
+        fields = (adef.get("discover") or {}).get("fields") or {}
+        aid = adef["id"]
+        cache_key = "generic:%s:%s" % (aid, path)
+        sig = (st.st_size, st.st_mtime)
+
+        def build():
+            last_ts = st.st_mtime
+            title = ""
+            text = ""
+            tool_calls = 0
+            messages = 0
+            if kind == "jsonl":
+                # 只读尾部 64KB：轨迹文件动辄几十 MB，整读会拖垮整轮扫描
+                best = None
+                for raw in reversed(self._tail_lines(path, GENERIC_TAIL_BYTES)):
+                    try:
+                        obj = json.loads(raw.decode("utf-8", "ignore"))
+                    except Exception:
+                        continue
+                    if isinstance(obj, dict):
+                        best = obj
+                        break
+                if best is not None:
+                    if fields.get("title"):
+                        title = clean_text(self._dot_get(best, fields["title"], ""), 60)
+                    if fields.get("text"):
+                        text = clean_text(self._dot_get(best, fields["text"], ""), 60)
+                    if fields.get("ts"):
+                        ts = parse_ts(self._dot_get(best, fields["ts"]))
+                        if ts:
+                            last_ts = max(last_ts, ts)
+                    messages = 1
+            # kind == "mtime" 或 jsonl 解析不出内容：用 mtime + 文件名造一条
+            name = path.stem
+            return {
+                "id": "%s:%s" % (aid, name),
+                "source": aid,
+                "session": name,
+                "name": adef.get("label") or aid,
+                "title": title or name,
+                "latest": text,
+                "project_path": str(path.parent),
+                "last_active": last_ts,
+                "messages": messages,
+                "tool_calls": tool_calls,
+                "has_subagent": False,
+                "last_action": text or "",
+                "_waiting": False,
+                "_error": False,
+                "_in_progress": (time.time() - last_ts) < 60.0,
+                "_had_tool": False,
+            }
+
+        return self._cached_parse(cache_key, sig, build)
+
+    def _scan_generic(self, adef, now):
+        """按自定义定义扫描（契约 §4 末节）。
+
+        任何异常都返回 []，且同一个 Agent 只记一次 WARN，避免日志刷屏。
+        """
+        aid = ""
+        try:
+            aid = str((adef or {}).get("id") or "")
+            if not aid:
+                return []
+            paths = ((adef.get("discover") or {}).get("paths") or [])
+            if not paths:
+                return []
+            out = []
+            for path in self._generic_files(paths):
+                try:
+                    info = self._generic_session(adef, path)
+                except Exception:
+                    info = None
+                if info:
+                    out.append(info)
+            return out
+        except Exception as exc:
+            if aid and aid not in self._generic_warned:
+                self._generic_warned.add(aid)
+                log("自定义 Agent `%s` 扫描失败（后续不再重复提示）：%s: %s"
+                    % (aid, type(exc).__name__, str(exc)[:160]), "WARN")
+            return []
+
+    def _scan_custom_defs(self, now):
+        """扫描 ui_state.json 里定义的全部自定义 Agent。"""
+        store = Handler.ui_state
+        if store is None:
+            return []
+        out = []
+        try:
+            defs = store.custom_agents()
+        except Exception:
+            return out
+        for adef in defs:
+            try:
+                out.extend(self._scan_generic(adef, now))
+            except Exception:
+                continue
         return out
 
     # ---------- 6. 自定义上报（带过期清理与主动结束支持） ----------
@@ -2642,6 +3586,7 @@ class AgentCollector:
             + self._scan_codex()
             + self._scan_deepseek()
             + self._scan_doubao()
+            + self._scan_custom_defs(now)
             + self._custom_agents()
         )
 
@@ -2855,6 +3800,9 @@ class PortraitStore:
         self._last_clip_seq = None
         self._weather = {"ok": False, "status": "loading", "city": "", "desc": "获取天气中…"}
         self._weather_ts = 0.0
+        self._weather_fail = 0          # 连续失败次数（驱动指数退避与 stale 标记）
+        self._weather_next = 0.0        # 下次重试的绝对时间戳
+        self._weather_thread = None
         self._geo_cache = None
         self._geo_ts = 0.0
         # city_override 的地理编码结果与 IP 定位结果分别落盘/缓存，避免每次刷新都重解析
@@ -3368,10 +4316,16 @@ class PortraitStore:
         }
 
     def _weather_loop(self):
+        """/api/weather 的刷新循环。
+
+        公网天气 API 在本机长期 handshake 超时（server.log 每 180 秒一条 URLError）。
+        改为指数退避：180s → 5min → 15min → 30min 封顶，成功一次立刻回到 180s；
+        失败只记一次 WARN 后进入静默，不再刷屏。接口侧始终拿缓存 + stale 标记。
+        """
         fail_streak = 0
         while not self._stop.is_set():
             self._weather_wake.clear()
-            wait = 1200.0
+            wait = WEATHER_BASE_SEC
             try:
                 w = self._fetch_weather()
                 if w:
@@ -3379,12 +4333,17 @@ class PortraitStore:
                     with self.lock:
                         self._weather = w
                         self._weather_ts = time.time()
+                        self._weather_fail = 0
+                        self._weather_next = 0.0
                 else:
-                    # 拿不到地理坐标（IP 定位与地理编码都失败）：指数退避，避免每 3 分钟撞一次墙
+                    # 拿不到地理坐标（IP 定位与地理编码都失败）
                     fail_streak += 1
-                    wait = min(180.0 * fail_streak, 600.0)
-                    log("天气定位失败（连续 %d 次），%d 秒后重试" % (fail_streak, int(wait)), "WARN")
+                    wait = self._weather_backoff(fail_streak)
+                    if fail_streak <= 3:  # 连续失败超过 3 次后不再写日志
+                        log("天气定位失败（连续 %d 次），%d 秒后重试" % (fail_streak, int(wait)), "WARN")
                     with self.lock:
+                        self._weather_fail = fail_streak
+                        self._weather_next = time.time() + wait
                         if not self._weather.get("ok"):
                             self._weather = {
                                 "ok": False,
@@ -3395,10 +4354,13 @@ class PortraitStore:
                             }
             except Exception as exc:
                 fail_streak += 1
-                wait = min(180.0 * fail_streak, 600.0)
-                log("天气抓取异常（连续 %d 次）：%s: %s，%d 秒后重试"
-                    % (fail_streak, type(exc).__name__, str(exc)[:120], int(wait)), "WARN")
+                wait = self._weather_backoff(fail_streak)
+                if fail_streak <= 3:
+                    log("天气抓取异常（连续 %d 次）：%s: %s，%d 秒后重试"
+                        % (fail_streak, type(exc).__name__, str(exc)[:120], int(wait)), "WARN")
                 with self.lock:
+                    self._weather_fail = fail_streak
+                    self._weather_next = time.time() + wait
                     if not self._weather.get("ok"):
                         self._weather = {
                             "ok": False,
@@ -3409,9 +4371,50 @@ class PortraitStore:
                         }
             self._weather_wake.wait(wait)
 
+    @staticmethod
+    def _weather_backoff(streak):
+        """180s → 300s → 900s → 1800s 封顶。"""
+        table = (WEATHER_BASE_SEC, 300.0, 900.0, 1800.0)
+        return table[min(max(streak, 0), len(table) - 1)]
+
+    def refresh_weather_async(self):
+        """后台触发一次天气刷新，绝不阻塞调用方（HTTP 线程）。"""
+        if self._weather_thread is not None and self._weather_thread.is_alive():
+            self._weather_wake.set()
+            return
+        def _run():
+            try:
+                w = self._fetch_weather()
+                with self.lock:
+                    if w:
+                        self._weather = w
+                        self._weather_ts = time.time()
+                        self._weather_fail = 0
+                        self._weather_next = 0.0
+                    else:
+                        self._weather_fail += 1
+                        self._weather_next = time.time() + self._weather_backoff(self._weather_fail)
+            except Exception as exc:
+                with self.lock:
+                    self._weather_fail += 1
+                    self._weather_next = time.time() + self._weather_backoff(self._weather_fail)
+                log("天气后台刷新失败：%s: %s" % (type(exc).__name__, str(exc)[:120]), "WARN")
+        self._weather_thread = threading.Thread(target=_run, daemon=True)
+        self._weather_thread.start()
+
     def get_weather(self):
+        """返回天气缓存。附 stale / next_retry_sec 供设置中心与首屏提示用。
+
+        只新增字段，原有 ok/status/city/desc/temp… 全部保持兼容。
+        """
         with self.lock:
-            return dict(self._weather)
+            out = dict(self._weather)
+            out["stale"] = bool(self._weather_fail > 0)
+            next_retry = 0.0
+            if self._weather_fail > 0 and self._weather_next > 0:
+                next_retry = max(0.0, self._weather_next - time.time())
+            out["next_retry_sec"] = int(next_retry)
+            return out
 
     def set_weather_city(self, city):
         c = clean_text(city, 30)
@@ -3533,7 +4536,12 @@ def sound_scan():
         stamp = SOUNDS_DIR.stat().st_mtime if SOUNDS_DIR.is_dir() else 0.0
     except Exception:
         stamp = 0.0
-    key = "%.3f" % stamp
+    # prefs.json 的 mtime 也进缓存键：只改偏好不改音频文件时，前端要能立刻拿到新值
+    try:
+        pstamp = SOUNDS_PREFS_PATH.stat().st_mtime if SOUNDS_PREFS_PATH.exists() else 0.0
+    except Exception:
+        pstamp = 0.0
+    key = "%.3f|%.3f" % (stamp, pstamp)
     with _sound_lock:
         if _sound_cache["data"] is not None and _sound_cache["key"] == key:
             return _sound_cache["data"]
@@ -3593,6 +4601,9 @@ def sound_scan():
         "langs": sorted(langs_seen - {"*"}),
         "clients": clients,
         "total": total,
+        # 契约 §5：前端 VoiceAgents 优先按 [client][lang][action] 取指定文件，
+        # 没有偏好才回落到随机轮播。这里把 prefs 一并带回，省一次请求。
+        "prefs": _sounds_prefs_load(),
     }
     with _sound_lock:
         _sound_cache["key"] = key
@@ -3601,8 +4612,940 @@ def sound_scan():
 
 
 # ============================================================
+# 设置中心 / Agent 目录 / 立绘语音：公共校验与读写辅助
+# ============================================================
+
+def _err(msg, code=400):
+    """契约 §1：失败统一 {ok:false, error:<中文可读原因>} + 4xx。"""
+    return {"ok": False, "error": str(msg)}, code
+
+
+def _safe_child_of(root, *parts):
+    """把 parts 拼到 root 下并做目录越界校验。
+
+    返回 (Path, None) 或 (None, 中文错误)。resolve() 之后必须仍在 root 内，
+    这样 `../`、绝对路径、盘符拼接都绕不出去。
+    """
+    try:
+        root_p = Path(root).resolve()
+        target = root_p.joinpath(*[str(p) for p in parts]).resolve()
+        if target != root_p and root_p not in target.parents:
+            return None, "路径越界：目标不在 %s 内" % root_p.name
+        return target, None
+    except Exception as exc:
+        return None, "路径校验失败：%s" % exc
+
+
+def _decode_upload_b64(data_b64):
+    """base64 -> bytes。返回 (bytes, 错误)。接受标准与 URL-safe 两种字母表。"""
+    if not isinstance(data_b64, str) or not data_b64.strip():
+        return None, "data_b64 不能为空"
+    s = data_b64.strip()
+    if s.startswith("data:") and "," in s:   # 容错 data URI 前缀
+        s = s.split(",", 1)[1]
+    s = "".join(s.split())
+    try:
+        raw = base64.b64decode(s, validate=False)
+    except Exception:
+        return None, "data_b64 不是合法的 base64"
+    if not raw:
+        return None, "解码后内容为空"
+    if len(raw) > UPLOAD_MAX_BYTES:
+        return None, "文件超过 %.0f MB 上限" % (UPLOAD_MAX_BYTES / 1048576)
+    return raw, None
+
+
+def _dir_total_bytes(folder, cap=None):
+    """目录总字节数。超过 cap 时提前返回（大目录不必全量累加）。"""
+    total = 0
+    try:
+        root = Path(folder)
+        if not root.is_dir():
+            return 0
+        for entry in root.rglob("*"):
+            try:
+                if entry.is_file():
+                    total += entry.stat().st_size
+                    if cap is not None and total > cap:
+                        return total
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return total
+
+
+def _load_avatar_manifest():
+    try:
+        raw = json.loads(AVATAR_MANIFEST_PATH.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, dict) and isinstance(raw.get("characters"), dict):
+            return raw
+    except Exception as exc:
+        if AVATAR_MANIFEST_PATH.exists():
+            log("avatars/manifest.json 读取失败：%s" % exc, "WARN")
+    return {"version": 1, "characters": {}}
+
+
+def _save_avatar_manifest(data):
+    return _save_json_atomic(AVATAR_MANIFEST_PATH, data)
+
+
+# ============================================================
+# Agent 目录（契约 §4）
+# ============================================================
+
+# 前端 portrait.html 的品牌表（BRAND @2377 一带）里已有的图标与配色，
+# 内置项直接沿用，保证 /api/agents/catalog 出来的东西前端拿来即可渲染。
+_AGENT_BRAND_HINTS = {
+    "claude":      ("Claude",    "#e88c5a", "claude.png"),
+    "antigravity": ("AGY",       "#5cb8ff", "antigravity.png"),
+    "codex":       ("Codex",     "#50c896", "codex.png"),
+    "deepseek":    ("DSH",       "#8b92ff", "deepseek.png"),
+    "doubao":      ("豆包",       "#45c7d4", "doubao.png"),
+    "codebuddy":   ("CB",        "#60a5fa", "codebuddy.png"),
+    "custom":      ("脚本",       "#f2a644", ""),
+    "cursor":      ("Cursor",    "#7cc4fa", "cursor.png"),
+    "trae":        ("TRAE",      "#5eead4", "trae.png"),
+    "workbuddy":   ("WB",        "#f472b6", "workbuddy.png"),
+    "zcode":       ("ZCode",     "#a78bfa", "zcode.png"),
+    "qoder":       ("Qoder",     "#38bdf8", "qoder-dark.png"),
+    "kimi":        ("Kimi",      "#60a5fa", "kimi.png"),
+    "pi":          ("Pi",        "#fb923c", "pi.png"),
+    "opencode":    ("OC",        "#34d399", "opencode-dark.png"),
+    "copilot":     ("Copilot",   "#7cc4fa", "copilot.png"),
+    "cline":       ("Cline",     "#5eead4", "cline.png"),
+    "droid":       ("Droid",     "#909cab", ""),
+    "goose":       ("Goose",     "#909cab", ""),
+    "hermes":      ("Hermes",    "#909cab", ""),
+    "devin":       ("Devin",     "#909cab", ""),
+    "qwen":        ("Qwen",      "#8b92ff", "qwen.png"),
+    "openclaw":    ("Claw",      "#e65f55", "openclaw.png"),
+}
+
+# Agent 目录上限（含内置），超出时 POST 拒绝
+AGENT_CATALOG_LIMIT = 50
+
+
+def _agent_sound_ready(aid):
+    """sounds/<id>/ 下至少有一个音频文件（含一层语言子目录）。"""
+    try:
+        root = SOUNDS_DIR / aid
+        if not root.is_dir():
+            return False
+        for entry in root.iterdir():
+            if entry.is_file() and entry.suffix.lower() in SOUND_EXTS:
+                return True
+            if entry.is_dir():
+                for f in entry.iterdir():
+                    if f.is_file() and f.suffix.lower() in SOUND_EXTS:
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def _agent_available_builtin(aid, spec):
+    """内置项可用性判定：CLIENT_SPECS 的 detect_dirs 或 mcp_manager._is_available()。
+
+    这里复用 McpManager 的既有实现（不改编它的签名），但把它包在 try 里：
+    单个客户端的探测异常只让该项 available=false，绝不整体 500。
+    """
+    try:
+        mgr = Handler.mcp_mgr
+        if mgr is None:
+            return False
+        mspec = mgr._find_spec(aid)
+        if mspec is None:
+            # 该 id 在 CLIENT_SPECS 里有、但 mcp_manager 没有对应规格（如 droid/goose），
+            # 只能退回 spec 自带的 env_hints 判断，避免误报不可用。
+            return bool(spec.get("discover"))
+        return bool(mgr._is_available(mspec))
+    except Exception:
+        return False
+
+
+def _agent_discover_files(paths):
+    """自定义项可用性判定：discover.paths 至少匹配到一个文件（只做 stat）。"""
+    for raw in (paths or [])[:8]:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        if s == "~" or s.startswith(("~/", "~\\")):
+            s = str(Path.home()) + s[1:]
+        try:
+            if any(ch in s for ch in "*?["):
+                for hit in globmod.iglob(s, recursive=True):
+                    if Path(hit).is_file():
+                        return True
+            else:
+                p = Path(s)
+                if p.is_file():
+                    return True
+                if p.is_dir():
+                    with os.scandir(p) as it:
+                        for e in it:
+                            try:
+                                if e.is_file():
+                                    return True
+                            except OSError:
+                                continue
+        except Exception:
+            continue
+    return False
+
+
+def build_agent_catalog():
+    """合并内置 14 项 + ui_state.json.agents.custom，返回契约 §4 的目录结构。
+
+    单项探测异常必须隔离：该项 available=false，其余照常返回。
+    """
+    from agent_bus import CLIENT_SPECS as _SPECS
+
+    store = Handler.ui_state
+    ag_snap = {}
+    try:
+        ag_snap = Handler.agents.get() or {}
+    except Exception:
+        ag_snap = {}
+    sessions = ag_snap.get("agents") or []
+
+    # session_count：当前快照里 source == id 的条数（一次遍历，避免 O(n²)）
+    counts = {}
+    for s in sessions:
+        src = s.get("source")
+        if src:
+            counts[src] = counts.get(src, 0) + 1
+
+    manifest = _load_avatar_manifest()
+    chars = manifest.get("characters") or {}
+
+    custom_defs = []
+    try:
+        custom_defs = store.custom_agents() if store is not None else []
+    except Exception:
+        custom_defs = []
+
+    visible_map = {}
+    try:
+        visible_map = store.visible_agents() if store is not None else {}
+    except Exception:
+        visible_map = {}
+
+    out = []
+    seen = set()
+    for aid, spec in _SPECS.items():
+        if aid in seen:
+            continue
+        seen.add(aid)
+        try:
+            short, color, icon = _AGENT_BRAND_HINTS.get(
+                aid, (str(spec.get("short") or aid)[:8], "#909cab", "")
+            )
+            ch = chars.get(aid) if isinstance(chars.get(aid), dict) else {}
+            _avail = _agent_available_builtin(aid, spec)
+            _cnt = counts.get(aid, 0)
+            out.append({
+                "id": aid,
+                "label": str(spec.get("label") or aid),
+                "short": str(spec.get("short") or short),
+                "color": color,
+                "icon": icon,
+                "tier": str(spec.get("tier") or "reserved"),
+                "origin": "builtin",
+                "available": _avail,
+                "session_count": _cnt,
+                # 看板显示开关：显式设置优先，否则按「装了 / 有会话」默认显示
+                "visible": bool(visible_map[aid]) if aid in visible_map else bool(_avail or _cnt),
+                "avatar": str(ch.get("avatar") or ""),
+                "voice_ready": _agent_sound_ready(aid),
+                "cli_dispatch": bool(ch.get("cli_dispatch", False)),
+                "discover": None,
+            })
+        except Exception as exc:
+            log("Agent 目录项 %s 探测失败（已隔离）：%s" % (aid, exc), "WARN")
+            out.append({
+                "id": aid, "label": aid, "short": aid[:8], "color": "#909cab",
+                "icon": "", "tier": "reserved", "origin": "builtin",
+                "available": False, "session_count": 0,
+                "visible": bool(visible_map.get(aid, False)),
+                "avatar": "",
+                "voice_ready": False, "cli_dispatch": False, "discover": None,
+            })
+
+    for adef in custom_defs:
+        aid = str(adef.get("id") or "")
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        try:
+            ch = chars.get(aid) if isinstance(chars.get(aid), dict) else {}
+            disc = adef.get("discover") or {}
+            _avail2 = bool(_agent_discover_files(disc.get("paths")))
+            _cnt2 = counts.get(aid, 0)
+            out.append({
+                "id": aid,
+                "label": str(adef.get("label") or aid),
+                "short": str(adef.get("short") or aid[:6]),
+                "color": str(adef.get("color") or "#7cc4fa"),
+                "icon": str(adef.get("icon") or ""),
+                "tier": "custom",
+                "origin": "custom",
+                "available": _avail2,
+                "session_count": _cnt2,
+                # 自定义 Agent 默认显示（用户主动加的，就是要看）
+                "visible": bool(visible_map[aid]) if aid in visible_map else True,
+                "avatar": str(ch.get("avatar") or adef.get("avatar") or ""),
+                "voice_ready": _agent_sound_ready(aid),
+                "cli_dispatch": bool(adef.get("cli_dispatch", False)),
+                "discover": {
+                    "kind": disc.get("kind", "none"),
+                    "paths": list(disc.get("paths") or []),
+                    "fields": dict(disc.get("fields") or {}),
+                },
+            })
+        except Exception as exc:
+            log("自定义 Agent %s 探测失败（已隔离）：%s" % (aid, exc), "WARN")
+            out.append({
+                "id": aid, "label": aid, "short": aid[:6], "color": "#7cc4fa",
+                "icon": "", "tier": "custom", "origin": "custom",
+                "available": False, "session_count": 0,
+                "visible": bool(visible_map.get(aid, True)),
+                "avatar": "",
+                "voice_ready": False, "cli_dispatch": False,
+                "discover": adef.get("discover") or {},
+            })
+
+    return {
+        "ok": True,
+        "scanned_at": round(time.time(), 3),
+        "agents": out[:AGENT_CATALOG_LIMIT],
+    }
+
+
+def scan_agent_candidates():
+    """扫本机已有客户端目录，返回尚未在目录里的候选（契约 §4 POST /api/agents/scan）。
+
+    只做 Path.exists() 级别的 stat，不读任何文件内容，保证单次 < 300ms。
+    """
+    from agent_bus import CLIENT_SPECS as _SPECS
+
+    known = set(_SPECS)
+    try:
+        store = Handler.ui_state
+        if store is not None:
+            known.update(a.get("id") for a in store.custom_agents())
+    except Exception:
+        pass
+
+    candidates = []
+    try:
+        specs = Handler.mcp_mgr._specs()
+    except Exception as exc:
+        log("Agent 候选扫描失败（mcp_manager._specs）：%s" % exc, "WARN")
+        return {"ok": True, "candidates": []}
+
+    for spec in specs:
+        try:
+            cid = str(spec.get("id") or "").strip()
+            if not cid or cid in known:
+                continue
+            hits = []
+            for d in spec.get("detect_dirs") or []:
+                try:
+                    if Path(d).exists():
+                        hits.append(str(d))
+                except OSError:
+                    continue
+            if not hits:
+                continue
+            # detect_dirs 是原始路径；展示时把用户主目录换回 ~ 更友好
+            shown = []
+            home = str(Path.home())
+            for h in hits:
+                shown.append("~" + h[len(home):] if h.lower().startswith(home.lower()) else h)
+            candidates.append({
+                "id": cid,
+                "label": str(spec.get("name") or cid),
+                "reason": "发现目录 %s" % shown[0],
+                "paths": shown,
+            })
+        except Exception:
+            continue
+    return {"ok": True, "candidates": candidates}
+
+
+# ============================================================
 # HTTP 服务
 # ============================================================
+
+# ============================================================
+# 设置中心：GET /api/settings 载荷（契约 §2）
+# ============================================================
+
+def settings_runtime(cfg, idle_before=None):
+    """运行时信息块。只读，不产生任何副作用。
+
+    idle_before：调用方在登记本次请求【之前】测到的空闲秒数。
+    不传时现测（供内部复用），HTTP 路径必须传，否则永远是 0。
+    """
+    idle = Handler.idle_state
+    if idle_before is None:
+        idle_sec = idle.idle_seconds() if idle is not None else 0.0
+    else:
+        idle_sec = idle_before
+    return {
+        "pid": os.getpid(),
+        "port": int(Handler.boot_port or cfg.get("port") or 0),
+        "started_at": round(Handler.started_at or 0.0, 1),
+        "uptime_sec": int(max(0.0, time.time() - (Handler.started_at or time.time()))),
+        "python": platform.python_version(),
+        "base_dir": str(BASE_DIR),
+        "config_path": str(CONFIG_PATH),
+        "log_path": str(LOG_PATH),
+        "data_path": str(DATA_PATH),
+        "ui_state_path": str(UI_STATE_PATH),
+        "host_state_path": str(HOST_STATE_PATH),
+        "idle_seconds": round(idle_sec, 1),
+        "idle_mode": bool(idle_sec > IDLE_AFTER_SEC) if idle is not None and idle.enabled() else False,
+    }
+
+
+def settings_payload(cfg, idle_before=None):
+    """GET /api/settings 的完整返回（配置 + 运行时）。"""
+    return {
+        "ok": True,
+        "config": {
+            "host": cfg.get("host"),
+            "port": cfg.get("port"),
+            "open_browser": bool(cfg.get("open_browser")),
+            "hw_interval": cfg.get("hw_interval"),
+            "agent_interval": cfg.get("agent_interval"),
+            "proc_interval": cfg.get("proc_interval"),
+            "sensor_interval": cfg.get("sensor_interval"),
+            "disk_interval": cfg.get("disk_interval"),
+            "top_processes": cfg.get("top_processes"),
+            "thresholds": dict(cfg.get("thresholds") or {}),
+            "paths": dict(cfg.get("paths") or {}),
+            "messaging": dict(Handler.bus.mcfg) if Handler.bus is not None else dict(cfg.get("messaging") or {}),
+            "cards": list(cfg.get("cards") or []),
+        },
+        "runtime": settings_runtime(cfg, idle_before),
+        "needs_restart": [],
+    }
+
+
+def apply_settings_patch(cfg, payload):
+    """POST /api/settings：白名单 + 夹取 + 原子落盘 + 热生效。"""
+    patch = payload.get("patch")
+    if not isinstance(patch, dict):
+        return _err("缺少 patch 对象")
+
+    applied, needs_restart, rejected = save_config_patch(cfg, patch)
+
+    # 契约 §2 第 1 条：未知键进 rejected 数组并整体返回 400
+    if rejected:
+        body = {
+            "ok": False,
+            "error": "存在不被接受的配置项：%s" % ", ".join(rejected[:8]),
+            "applied": applied,
+            "needs_restart": needs_restart,
+            "rejected": rejected,
+        }
+        if applied:
+            body["config"] = settings_payload(cfg)["config"]
+        return body, 400
+
+    # ---------- 热生效 ----------
+    idle = Handler.idle_state
+    # 契约 §2 第 4 条：hw_interval 变更后立刻唤醒 SSE 等待线程。
+    # 采集循环每轮重读 cfg（loop_hw/loop_agents/_proc_loop），无需重启。
+    if "hw_interval" in applied:
+        try:
+            with Handler.hw.lock:
+                Handler.hw.cond.notify_all()
+        except Exception:
+            pass
+    if idle is not None:
+        idle.touch(activity=False)   # 让下一轮采集立刻按新间隔跑一次
+    # messaging 变更要让 AgentBus 重新合并一次配置，否则要等重启才认
+    if Handler.bus is not None and any(a.startswith("messaging") for a in applied):
+        try:
+            Handler.bus.mcfg = Handler.bus._load_mcfg(cfg)
+            Handler.bus.adapters = build_adapter_registry(Handler.bus.base_dir, Handler.bus.mcfg)
+        except Exception as exc:
+            log("messaging 配置热生效失败：%s" % exc, "WARN")
+
+    return {
+        "ok": True,
+        "applied": applied,
+        "needs_restart": needs_restart,
+        "rejected": [],
+        "config": settings_payload(cfg)["config"],
+    }, 200
+
+
+# ============================================================
+# Agent 定义增删改（契约 §4 POST /api/agents/defs）
+# ============================================================
+
+def _validate_agent_def(raw):
+    """校验 add/update 的 def。返回 (规范化的 def, 错误)。"""
+    from agent_bus import CLIENT_SPECS as _SPECS
+
+    if not isinstance(raw, dict):
+        return None, "缺少 def 对象"
+    # 用原始值校验再小写：否则 "BAD_ID" 会被 lower() 洗成合法 id 悄悄入库
+    aid_raw = str(raw.get("id") or "").strip()
+    if not CLIENT_ID_RE.match(aid_raw):
+        return None, "id 需匹配 ^[a-z][a-z0-9_-]{1,23}$（2~24 位，小写字母开头）"
+    aid = aid_raw
+    if aid in _SPECS:
+        return None, "id `%s` 与内置 Agent 冲突，请换一个名字" % aid
+
+    disc = raw.get("discover")
+    if disc is not None and not isinstance(disc, dict):
+        return None, "discover 必须是对象"
+    disc = disc or {}
+    kind = str(disc.get("kind") or "none").strip().lower()
+    if kind not in ("jsonl", "mtime", "none"):
+        return None, "discover.kind 只接受 jsonl / mtime / none"
+    paths = disc.get("paths") or []
+    if not isinstance(paths, list):
+        return None, "discover.paths 必须是数组"
+    clean_paths = []
+    for p in paths[:8]:
+        s = str(p or "").strip()
+        if s:
+            clean_paths.append(s[:512])
+    if len(paths) > 8:
+        return None, "discover.paths 最多 8 条"
+    fields = disc.get("fields") or {}
+    if not isinstance(fields, dict):
+        return None, "discover.fields 必须是对象"
+
+    color = str(raw.get("color") or "#7cc4fa").strip()
+    if not HEX_COLOR_RE.match(color):
+        return None, "color 必须是 #rrggbb"
+
+    item = _norm_agent_def({
+        "id": aid,
+        "label": raw.get("label") or aid,
+        "short": raw.get("short") or aid[:6],
+        "color": color,
+        "icon": raw.get("icon") or "",
+        "cli_dispatch": bool(raw.get("cli_dispatch")),
+        "avatar": raw.get("avatar") or "",
+        "voice_dir": raw.get("voice_dir") or "",
+        "discover": {"kind": kind, "paths": clean_paths, "fields": fields},
+    })
+    return item, None
+
+
+def apply_agent_defs(payload):
+    """add / update / remove。返回 (body, status)。"""
+    from agent_bus import CLIENT_SPECS as _SPECS
+
+    store = Handler.ui_state
+    if store is None:
+        return _err("布局存储未初始化", 500)
+
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ("add", "update", "remove"):
+        return _err("action 只接受 add / update / remove")
+
+    cur = store.custom_agents()
+    by_id = {a["id"]: i for i, a in enumerate(cur)}
+
+    if action == "remove":
+        aid = str(payload.get("id") or "").strip().lower()
+        if aid in _SPECS:
+            return _err("内置 Agent 不可删除")
+        if aid not in by_id:
+            return _err("未找到自定义 Agent：%s" % aid, 404)
+        cur.pop(by_id[aid])
+        rev, saved = store.set_custom_agents(cur)
+        if rev is None:
+            return _err("ui_state.json 写入失败", 500)
+        # 契约 §4：素材不自动删除，只在响应里提示
+        notes = []
+        if (SOUNDS_DIR / aid).is_dir():
+            notes.append("sounds/%s/ 仍保留" % aid)
+        if aid in (_load_avatar_manifest().get("characters") or {}):
+            notes.append("avatars/manifest.json 里该条目仍保留")
+        body = {"ok": True, "revision": rev, "catalog": build_agent_catalog()}
+        if notes:
+            body["note"] = "未自动删除用户素材：" + "；".join(notes)
+        return body, 200
+
+    item, err = _validate_agent_def(payload.get("def"))
+    if err:
+        return _err(err)
+
+    if action == "add":
+        if item["id"] in by_id:
+            return _err("自定义 Agent `%s` 已存在，请改用 update" % item["id"])
+        if len(cur) + len(_SPECS) >= AGENT_CATALOG_LIMIT:
+            return _err("Agent 目录已达上限 %d 个" % AGENT_CATALOG_LIMIT)
+        cur.append(item)
+    else:  # update
+        if item["id"] not in by_id:
+            return _err("未找到自定义 Agent：%s" % item["id"], 404)
+        cur[by_id[item["id"]]] = item
+
+    rev, saved = store.set_custom_agents(cur)
+    if rev is None:
+        return _err("ui_state.json 写入失败", 500)
+
+    # 定义变了要立刻重扫一次，前端拿 catalog 时 session_count 才是新的
+    try:
+        Handler.agents.scan()
+    except Exception:
+        pass
+    return {"ok": True, "revision": rev, "catalog": build_agent_catalog()}, 200
+
+
+# ============================================================
+# 立绘（avatars）与语音（sounds）—— 契约 §5
+# ============================================================
+
+AVATAR_BUBBLE_KEYS = ("working", "waiting", "review", "stuck", "error", "idle")
+_AVATAR_EDITABLE = ("name", "role", "accent", "pos", "zoom", "cli_dispatch", "bubbles")
+
+
+def _is_custom_agent_id(aid):
+    """判断 id 是否来自自定义 Agent（决定 manifest 能否为它新建条目）。"""
+    try:
+        store = Handler.ui_state
+        if store is None:
+            return False
+        return any(a.get("id") == aid for a in store.custom_agents())
+    except Exception:
+        return False
+
+
+def apply_avatar_manifest(payload):
+    """POST /api/avatars/manifest：只改白名单字段，其余保持原值。"""
+    aid = str(payload.get("id") or "").strip()
+    if not aid:
+        return _err("缺少 id")
+    fields = payload.get("fields")
+    if not isinstance(fields, dict) or not fields:
+        return _err("缺少 fields 对象")
+
+    unknown = [k for k in fields if k not in _AVATAR_EDITABLE]
+    if unknown:
+        return _err("不支持修改的字段：%s" % ", ".join(unknown[:6]))
+
+    manifest = _load_avatar_manifest()
+    chars = manifest.setdefault("characters", {})
+    existing = chars.get(aid)
+
+    if not isinstance(existing, dict):
+        # 契约 §5：不在 manifest 里 → 自定义 Agent 新建条目，否则 400
+        if not _is_custom_agent_id(aid):
+            return _err("manifest 中不存在角色 `%s`，且它不是自定义 Agent" % aid, 400)
+        existing = {
+            "id": aid,
+            "name": aid,
+            "role": "",
+            "accent": "#7cc4fa",
+            "avatar": "",
+            "pos": "50% 10%",
+            "zoom": 1.25,
+            "cli_dispatch": False,
+            "bubbles": {k: "" for k in AVATAR_BUBBLE_KEYS},
+        }
+
+    char = dict(existing)
+
+    if "name" in fields:
+        char["name"] = clean_text(fields.get("name"), 40) or char.get("name") or aid
+    if "role" in fields:
+        char["role"] = clean_text(fields.get("role"), 40)
+    if "accent" in fields:
+        accent = str(fields.get("accent") or "").strip()
+        if not HEX_COLOR_RE.match(accent):
+            return _err("accent 必须是 #rrggbb")
+        char["accent"] = accent.lower()
+    if "pos" in fields:
+        pos = str(fields.get("pos") or "").strip()
+        # 只接受 "x% y%" 形式：直接拼进 inline style，必须挡住任意 CSS 注入
+        if pos and not re.match(r"^\d{1,3}%\s+\d{1,3}%$", pos):
+            return _err("pos 需形如 '50% 6%'")
+        char["pos"] = pos
+    if "zoom" in fields:
+        z = _clamp(fields.get("zoom"), 0.5, 3.0)
+        if z is None:
+            return _err("zoom 必须是数字")
+        char["zoom"] = round(z, 2)
+    if "cli_dispatch" in fields:
+        char["cli_dispatch"] = bool(fields.get("cli_dispatch"))
+    if "bubbles" in fields:
+        bub = fields.get("bubbles")
+        if not isinstance(bub, dict):
+            return _err("bubbles 必须是对象")
+        merged = dict(char.get("bubbles") or {})
+        for k, v in bub.items():
+            if k not in AVATAR_BUBBLE_KEYS:
+                return _err("bubbles 只接受 %s" % "/".join(AVATAR_BUBBLE_KEYS))
+            merged[k] = clean_text(v, 60)
+        char["bubbles"] = merged
+
+    char["id"] = aid
+    chars[aid] = char
+    if not _save_avatar_manifest(manifest):
+        return _err("manifest.json 写入失败", 500)
+
+    store = Handler.ui_state
+    if store is not None:
+        store.bump("avatars")
+    return {"ok": True, "character": dict(char)}, 200
+
+
+def apply_avatar_upload(payload):
+    """POST /api/avatars/upload：base64 JSON 上传（不引入 multipart）。"""
+    aid = str(payload.get("id") or "").strip()
+    if not aid:
+        return _err("缺少 id")
+    fname = str(payload.get("filename") or "").strip()
+    if not AVATAR_NAME_RE.match(fname):
+        return _err("filename 需匹配 ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    ext = Path(fname).suffix.lower()
+    if ext not in AVATAR_EXTS:
+        return _err("扩展名只接受 %s" % " / ".join(AVATAR_EXTS))
+
+    raw, derr = _decode_upload_b64(payload.get("data_b64"))
+    if derr:
+        return _err(derr)
+
+    # 累计用量检查：超过 200 MB 直接拒绝并提示清理
+    try:
+        AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return _err("avatars 目录不可写：%s" % exc, 500)
+    total = _dir_total_bytes(AVATARS_DIR, cap=AVATARS_MAX_TOTAL_BYTES)
+    if total > AVATARS_MAX_TOTAL_BYTES:
+        return _err("avatars/ 已占用 %.0f MB，超过 %d MB 上限，请先清理不用的立绘"
+                    % (total / 1048576, AVATARS_MAX_TOTAL_BYTES // 1048576))
+
+    target, terr = _safe_child_of(AVATARS_DIR, fname)
+    if terr:
+        return _err(terr)
+    if target.name in ("manifest.json",):
+        return _err("不能覆盖 manifest.json")
+
+    tmp = target.with_name(target.name + ".upload")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, target)
+    except Exception as exc:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        return _err("写入失败：%s" % exc, 500)
+
+    # 写入后自动把 manifest.characters[id].avatar 指向该文件
+    manifest = _load_avatar_manifest()
+    chars = manifest.setdefault("characters", {})
+    ch = chars.get(aid) if isinstance(chars.get(aid), dict) else None
+    if ch is None:
+        if _is_custom_agent_id(aid):
+            ch = {
+                "id": aid, "name": aid, "role": "", "accent": "#7cc4fa",
+                "avatar": "", "pos": "50% 10%", "zoom": 1.25,
+                "cli_dispatch": False,
+                "bubbles": {k: "" for k in AVATAR_BUBBLE_KEYS},
+            }
+        else:
+            ch = None
+    if ch is not None:
+        ch["avatar"] = fname
+        chars[aid] = ch
+        _save_avatar_manifest(manifest)
+
+    store = Handler.ui_state
+    if store is not None:
+        store.bump("avatars")
+    return {"ok": True, "avatar": fname, "url": "/avatars/" + fname,
+            "size": len(raw), "used_bytes": total + len(raw)}, 200
+
+
+def _sounds_prefs_load():
+    try:
+        if SOUNDS_PREFS_PATH.exists():
+            raw = json.loads(SOUNDS_PREFS_PATH.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception as exc:
+        log("sounds/prefs.json 读取失败（使用空偏好）：%s" % exc, "WARN")
+    return {}
+
+
+def _sounds_prefs_save(prefs):
+    return _save_json_atomic(SOUNDS_PREFS_PATH, prefs)
+
+
+def apply_sound_upload(payload):
+    """POST /api/sounds/upload：落 sounds/<client>/<lang>/<filename>。"""
+    # 先拿原始值做正则校验，再小写归一：否则 "BAD" 会被 lower() 洗成合法 id，
+    # 让大小写不合规的输入悄悄写进 sounds/ 目录。
+    client_raw = str(payload.get("client") or "").strip()
+    lang_raw = str(payload.get("lang") or "").strip()
+    client = client_raw.lower()
+    lang = lang_raw.lower()
+    action = str(payload.get("action") or "").strip().lower()
+    fname = str(payload.get("filename") or "").strip()
+
+    if not CLIENT_ID_RE.match(client_raw):
+        return _err("client 需匹配 ^[a-z][a-z0-9_-]{1,23}$（小写字母开头，2~24 位）")
+    if not LANG_ID_RE.match(lang_raw):
+        return _err("lang 需匹配 ^[a-z][a-z0-9_-]{0,7}$（小写字母开头，1~8 位）")
+    if action not in SOUND_ACTIONS:
+        return _err("action 只接受 %s" % " / ".join(SOUND_ACTIONS))
+    if not AVATAR_NAME_RE.match(fname):
+        return _err("filename 需匹配 ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    ext = Path(fname).suffix.lower()
+    if ext not in SOUND_EXTS:
+        return _err("扩展名只接受 %s" % " / ".join(SOUND_EXTS))
+    if _sound_action_of(Path(fname).stem) != action:
+        return _err("文件名需以 action 开头（如 %s_1%s）" % (action, ext))
+
+    raw, derr = _decode_upload_b64(payload.get("data_b64"))
+    if derr:
+        return _err(derr)
+
+    target, terr = _safe_child_of(SOUNDS_DIR, client, lang, fname)
+    if terr:
+        return _err(terr)
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".upload")
+        tmp.write_bytes(raw)
+        os.replace(tmp, target)
+    except Exception as exc:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        return _err("写入失败：%s" % exc, 500)
+
+    _sound_cache["key"] = ""     # 让 sound_scan 下次重扫
+    _sound_cache["data"] = None
+    data = sound_scan()
+    store = Handler.ui_state
+    if store is not None:
+        store.bump("sounds")
+    return {"ok": True, "url": "/sounds/%s/%s/%s" % (client, lang, fname),
+            "total": int(data.get("total") or 0)}, 200
+
+
+def apply_sound_prefs(payload):
+    """POST /api/sounds/prefs：设置或清除某个槽位的首选文件。"""
+    client_raw = str(payload.get("client") or "").strip()
+    lang_raw = str(payload.get("lang") or "").strip()
+    client = client_raw.lower()
+    lang = lang_raw.lower()
+    action = str(payload.get("action") or "").strip().lower()
+    fname = str(payload.get("filename") or "").strip()
+
+    if not CLIENT_ID_RE.match(client_raw):
+        return _err("client 需匹配 ^[a-z][a-z0-9_-]{1,23}$（小写字母开头，2~24 位）")
+    if not LANG_ID_RE.match(lang_raw):
+        return _err("lang 需匹配 ^[a-z][a-z0-9_-]{0,7}$（小写字母开头，1~8 位）")
+    if action not in SOUND_ACTIONS:
+        return _err("action 只接受 %s" % " / ".join(SOUND_ACTIONS))
+
+    prefs = _sounds_prefs_load()
+    slot = prefs.setdefault(client, {}).setdefault(lang, {})
+
+    if not fname:
+        # 空字符串 → 清除该槽位偏好（回到随机轮播）
+        slot.pop(action, None)
+        if not slot:
+            prefs.get(client, {}).pop(lang, None)
+        if not prefs.get(client):
+            prefs.pop(client, None)
+    else:
+        if not AVATAR_NAME_RE.match(fname):
+            return _err("filename 需匹配 ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+        target, terr = _safe_child_of(SOUNDS_DIR, client, lang, fname)
+        if terr:
+            return _err(terr)
+        if not target.is_file():
+            return _err("文件不存在：sounds/%s/%s/%s" % (client, lang, fname), 404)
+        slot[action] = fname
+
+    if not _sounds_prefs_save(prefs):
+        return _err("prefs.json 写入失败", 500)
+    store = Handler.ui_state
+    if store is not None:
+        store.bump("sounds")
+    return {"ok": True, "prefs": prefs}, 200
+
+
+def apply_sound_delete(payload):
+    """POST /api/sounds/delete：删除 sounds/ 下的单个文件并清理偏好引用。"""
+    raw_path = str(payload.get("path") or "").strip()
+    if not raw_path.startswith("/sounds/"):
+        return _err("path 必须以 /sounds/ 开头")
+
+    rel = raw_path[len("/sounds/"):]
+    parts = [p for p in rel.split("/") if p]
+    # 合法形态是 <client>/<lang>/<file> 三段；少于 2 段或超过 3 段都拒绝
+    if not parts or len(parts) > 3 or len(parts) < 2:
+        return _err("path 需形如 /sounds/<client>/<lang>/<file>")
+    if any(p in (".", "..") for p in parts):
+        return _err("path 非法")
+    # 只允许删音频文件，避免用 delete 接口把 manifest / 任意文件带走
+    if Path(parts[-1]).suffix.lower() not in SOUND_EXTS:
+        return _err("只允许删除 %s 音频文件" % " / ".join(SOUND_EXTS))
+
+    target, terr = _safe_child_of(SOUNDS_DIR, *parts)
+    if terr:
+        return _err(terr)
+    if target.name in ("prefs.json", "README.txt"):
+        return _err("不允许删除 %s" % target.name)
+    if not target.is_file():
+        return _err("文件不存在", 404)
+
+    try:
+        target.unlink()
+    except Exception as exc:
+        return _err("删除失败：%s" % exc, 500)
+
+    # 删除后清理 prefs 里对该文件的引用
+    prefs = _sounds_prefs_load()
+    changed = False
+    client = parts[0] if len(parts) > 1 else ""
+    lang = parts[-2] if len(parts) > 2 else ""
+    fname = target.name
+    for c, langs in list(prefs.items()):
+        if not isinstance(langs, dict):
+            continue
+        for lg, acts in list(langs.items()):
+            if not isinstance(acts, dict):
+                continue
+            for act, ref in list(acts.items()):
+                if ref == fname and c == client and lg == lang:
+                    acts.pop(act, None)
+                    changed = True
+            if not acts:
+                langs.pop(lg, None)
+        if not langs:
+            prefs.pop(c, None)
+    if changed:
+        _sounds_prefs_save(prefs)
+
+    _sound_cache["key"] = ""
+    _sound_cache["data"] = None
+    store = Handler.ui_state
+    if store is not None:
+        store.bump("sounds")
+    return {"ok": True, "deleted": fname, "prefs": prefs}, 200
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -3614,9 +5557,33 @@ class Handler(BaseHTTPRequestHandler):
     mcp_mgr = None
     portrait = None
     cfg = None
+    ui_state = None       # UIStateStore：布局 + 自定义 Agent 定义 + perf
+    idle_state = None     # IdleState：空转降频
+    started_at = 0.0
+    boot_port = 0
 
     def log_message(self, *args):
         pass
+
+    def _touch_activity(self):
+        """把「有客户端在看」这件事登记到 IdleState（空转降频依据）。
+
+        页面/接口请求都会走到这里；服务自身的采集线程不登记，
+        否则 idle 永远为假、降频永不生效。页面被遮挡后（前端可见性暂停）
+        轮询停止 → idle_seconds 超过 30s → 采集循环自动放宽间隔。
+
+        返回本次请求【登记之前】的空闲秒数：/api/settings 要报 idle_seconds，
+        如果先登记再读，测到的永远是 0，等于自己把自己清零。
+        """
+        st = self.idle_state
+        if st is None:
+            return 0.0
+        try:
+            before = st.idle_seconds()
+            st.touch(activity=True)
+            return before
+        except Exception:
+            return 0.0
 
     def _send(self, body, ctype="application/json; charset=utf-8", code=200):
         if isinstance(body, str):
@@ -3656,6 +5623,9 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         q1 = lambda k, d="": (qs.get(k) or [d])[0]
 
+        # 空转降频：任意页面/接口/SSE 请求都登记一次活跃（静态资源不走这里，见 _send）
+        idle_before = self._touch_activity()
+
         if path in ("/", "/index.html", "/dashboard.html"):
             if not DASHBOARD_PATH.exists():
                 return self._json({"error": "dashboard.html 不存在"}, 404)
@@ -3674,6 +5644,11 @@ class Handler(BaseHTTPRequestHandler):
             page = BASE_DIR / "mcp.html"
             if not page.exists():
                 return self._json({"error": "mcp.html 不存在"}, 404)
+            return self._send(page.read_bytes(), "text/html; charset=utf-8")
+        if path == "/settings.html":
+            page = BASE_DIR / "settings.html"
+            if not page.exists():
+                return self._json({"error": "settings.html 不存在"}, 404)
             return self._send(page.read_bytes(), "text/html; charset=utf-8")
         if path.startswith("/avatars/"):
             fname = Path(path[len("/avatars/"):]).name
@@ -3812,6 +5787,25 @@ class Handler(BaseHTTPRequestHandler):
                 "top_processes": self.cfg.get("top_processes", 8),
                 "messaging": self.bus.mcfg,
             })
+        if path == "/api/settings":
+            return self._json(settings_payload(self.cfg, idle_before))
+        if path == "/api/ui/state":
+            store = self.ui_state
+            if store is None:
+                return self._json({"ok": False, "error": "布局存储未初始化"}, 500)
+            data = store.get()
+            data["ok"] = True
+            data["revision"] = store.revision
+            return self._json(data)
+        if path == "/api/agents/catalog":
+            try:
+                return self._json(build_agent_catalog())
+            except Exception as exc:
+                log("/api/agents/catalog 失败：%s" % exc, "ERROR")
+                return self._json({"ok": False, "error": "Agent 目录读取失败：%s" % exc,
+                                   "scanned_at": time.time(), "agents": []}, 500)
+        if path == "/api/sounds/prefs":
+            return self._json({"ok": True, "prefs": _sounds_prefs_load()})
         if path == "/api/clients":
             return self._json({"clients": self.bus.list_clients()})
         if path == "/api/mcp/status":
@@ -3853,6 +5847,87 @@ class Handler(BaseHTTPRequestHandler):
         payload, err = self._read_json_body()
         if err:
             return self._json({"error": err[0]}, err[1])
+
+        self._touch_activity()
+
+        # 新增写接口一律包一层兜底：任何未预期异常都要变成 500 JSON，
+        # 绝不能让它冒到 socketserver 里把连接直接掐断（前端只能看到连接被重置）。
+        try:
+            return self._post_route(path, payload)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as exc:
+            log("POST %s 处理异常：%s: %s" % (path, type(exc).__name__, exc), "ERROR")
+            import traceback as _tb
+            log("".join(_tb.format_exception(type(exc), exc, exc.__traceback__)), "ERROR")
+            try:
+                return self._json({"ok": False, "error": "服务端处理失败：%s" % exc}, 500)
+            except Exception:
+                return
+
+    def _post_route(self, path, payload):
+        """do_POST 的实际路由表（异常由调用方统一兜底）。"""
+        # ---------- 设置中心（契约 §2） ----------
+        if path == "/api/settings":
+            body, code = apply_settings_patch(self.cfg, payload)
+            return self._json(body, code)
+
+        # ---------- 布局（契约 §3） ----------
+        if path == "/api/ui/state":
+            store = self.ui_state
+            if store is None:
+                return self._json({"ok": False, "error": "布局存储未初始化"}, 500)
+            rev, e = store.update(payload)
+            if e:
+                return self._json({"ok": False, "error": e}, 400)
+            # perf.idle_throttle 改了要立刻同步到 IdleState，否则要重启才生效
+            if isinstance(payload.get("perf"), dict) and "idle_throttle" in payload["perf"]:
+                st = self.idle_state
+                if st is not None:
+                    st.set_enabled(store.idle_throttle_enabled())
+            return self._json({"ok": True, "revision": rev, "version": store.get().get("version", 1)})
+
+        if path == "/api/ui/reset":
+            store = self.ui_state
+            if store is None:
+                return self._json({"ok": False, "error": "布局存储未初始化"}, 500)
+            rev, e = store.reset(payload.get("mode"))
+            if e:
+                return self._json({"ok": False, "error": e}, 400)
+            return self._json({"ok": True, "revision": rev})
+
+        # ---------- Agent 目录（契约 §4） ----------
+        if path == "/api/agents/scan":
+            try:
+                return self._json(scan_agent_candidates())
+            except Exception as exc:
+                log("/api/agents/scan 失败：%s" % exc, "ERROR")
+                return self._json({"ok": True, "candidates": []})
+
+        if path == "/api/agents/defs":
+            body, code = apply_agent_defs(payload)
+            return self._json(body, code)
+
+        # ---------- 立绘与语音（契约 §5） ----------
+        if path == "/api/avatars/manifest":
+            body, code = apply_avatar_manifest(payload)
+            return self._json(body, code)
+
+        if path == "/api/avatars/upload":
+            body, code = apply_avatar_upload(payload)
+            return self._json(body, code)
+
+        if path == "/api/sounds/upload":
+            body, code = apply_sound_upload(payload)
+            return self._json(body, code)
+
+        if path == "/api/sounds/prefs":
+            body, code = apply_sound_prefs(payload)
+            return self._json(body, code)
+
+        if path == "/api/sounds/delete":
+            body, code = apply_sound_delete(payload)
+            return self._json(body, code)
 
         if path == "/api/report":
             item = self.agents.report(payload)
@@ -3957,10 +6032,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
 
-        interval = max(0.3, float(self.cfg.get("hw_interval", 1.0) or 1.0))
         last_hw_ver = -1
         last_ag_ver = -1
         last_msg_ver = -1
+        last_ui_ver = -1
+        # SSE 连接本身就代表"有人在看"：先登记一次活跃，避免首屏刚打开就被降频
+        idle = self.idle_state
+        if idle is not None:
+            idle.touch(activity=True)
         try:
             while True:
                 wrote = False
@@ -3976,12 +6055,24 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"event: agents\ndata: " + ag_raw + b"\n\n")
                     wrote = True
 
-                msg_ver = self.bus.version
+                msg_ver, msg_raw = bus_bytes(self.bus, MSG_SNAPSHOT_LIMIT)
                 if msg_ver != last_msg_ver:
                     last_msg_ver = msg_ver
-                    msg_raw = json.dumps(self.bus.snapshot(limit=MSG_SNAPSHOT_LIMIT), ensure_ascii=False).encode("utf-8")
                     self.wfile.write(b"event: messages\ndata: " + msg_raw + b"\n\n")
                     wrote = True
+
+                # ui：独立的 version 变量对比，与上面三条互不影响。
+                # 只推 {revision, kind}，前端收到后按 kind 重拉对应接口。
+                store = self.ui_state
+                if store is not None:
+                    ui_ver = store.revision
+                    if ui_ver != last_ui_ver:
+                        last_ui_ver = ui_ver
+                        payload = json.dumps(
+                            {"revision": ui_ver, "kind": store.kind}, ensure_ascii=False
+                        ).encode("utf-8")
+                        self.wfile.write(b"event: ui\ndata: " + payload + b"\n\n")
+                        wrote = True
 
                 if wrote:
                     self.wfile.flush()
@@ -3989,7 +6080,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 等待下一次硬件更新或最多 interval 秒（避免空转与相位漂移）
                 with self.hw.lock:
                     if self.hw.version == last_hw_ver:
-                        self.hw.cond.wait(timeout=interval)
+                        self.hw.cond.wait(timeout=self.hw.sse_wait())
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
@@ -4102,26 +6193,40 @@ def main():
     portrait = PortraitStore(BASE_DIR)
     atexit.register(portrait.close)
 
+    ui_store = UIStateStore()
+    # perf.idle_throttle（默认 true）可关闭空转降频
+    idle = IdleState(enabled=ui_store.idle_throttle_enabled())
+    hw.idle_state = idle
+    # UIStateStore 的 revision 变更统一从 Handler.ui_state 读，这里先挂上
+    Handler.ui_state = ui_store
+    Handler.idle_state = idle
+
     stop_evt = threading.Event()
 
     def loop_hw():
-        interval = max(0.3, float(cfg.get("hw_interval", 1.0) or 1.0))
+        # 每轮重读 interval：设置中心改 hw_interval 立刻热生效；
+        # 空闲时自动放宽到 IDLE_INTERVALS["hw"]，有请求立刻恢复并强制刷一帧。
+        first = True
         while not stop_evt.is_set():
-            stop_evt.wait(interval)
+            interval = hw.current_interval()
+            stop_evt.wait(0.05 if first else interval)
             if stop_evt.is_set():
                 break
+            first = False
             try:
                 hw.update()
             except Exception as exc:
                 log(f"硬件采集出错：{exc}", "ERROR")
 
     def loop_agents():
-        interval = max(1.0, float(cfg.get("agent_interval", 3.0) or 3.0))
         while not stop_evt.is_set():
             try:
                 agents.scan()
             except Exception as exc:
                 log(f"agent 扫描出错：{exc}", "ERROR")
+            interval = max(1.0, float(cfg.get("agent_interval", 3.0) or 3.0))
+            if idle.enabled() and idle.idle():
+                interval = max(interval, IDLE_INTERVALS["agent"])
             stop_evt.wait(interval)
 
     threading.Thread(target=loop_hw, daemon=True).start()
@@ -4133,6 +6238,7 @@ def main():
     Handler.mcp_mgr = mcp_mgr
     Handler.portrait = portrait
     Handler.cfg = cfg
+    Handler.started_at = time.time()
 
     try:
         httpd, port = _create_server(cfg["host"], cfg["port"])
@@ -4147,6 +6253,7 @@ def main():
 
     _write_pid(port)
     atexit.register(_remove_pid)
+    Handler.boot_port = port   # /api/settings 的 runtime.port 用实际监听端口（可能回退过）
 
     url = f"http://{cfg['host']}:{port}/"
     log(f"桌面仪表已启动：{url}")

@@ -134,6 +134,7 @@ details.manual summary{cursor:pointer;font-size:12px;color:var(--dim);display:fl
       <div class="tb-sub">自动备份 .bak · 原子写入 · 保留已有 MCP 配置</div>
     </div>
     <div class="tb-actions">
+      <button class="tb-btn" id="btnSettings" type="button" title="打开设置中心">⚙ 设置</button>
       <button class="tb-btn" id="btnRefresh" type="button">刷新检测</button>
       <button class="tb-btn tb-close" id="btnClose" type="button" title="关闭">✕</button>
     </div>
@@ -296,6 +297,11 @@ $("btnClose").addEventListener("click", () => {
   else window.close();
 });
 $("btnRefresh").addEventListener("click", () => loadStatus());
+$("btnSettings").addEventListener("click", () => {
+  /* 宿主内优先让宿主开设置窗体；浏览器里直接开页面 */
+  if (IN_HOST) postHost({ type: "open_settings" });
+  else window.open((API || "http://127.0.0.1:8765") + "/settings.html", "_blank");
+});
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && IN_HOST) postHost({ type: "close" });
 });

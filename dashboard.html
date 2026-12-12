@@ -1046,12 +1046,102 @@ async function connectLive() {
   };
 }
 
-function applyCards() {
+/* ---------- 卡片显隐与顺序 ----------
+   data-card 是历史命名（cpu/mem/gpu/disk/net/sensors/procs），
+   ui_state 用的是模块 id（hero/kpi/waves/...）。映射关系见 CARD_TO_MOD：
+     cpu | mem | gpu  -> kpi
+     disk | net       -> io
+     sensors          -> sensors
+     procs            -> cputop
+   映射不到的 data-card 不参与重排，也不受 ui_state 影响。 */
+const CARD_TO_MOD = {
+  cpu: "kpi", mem: "kpi", gpu: "kpi",
+  disk: "io", net: "io",
+  sensors: "sensors",
+  procs: "cputop",
+};
+function cardEls() {
+  return Array.prototype.slice.call(document.querySelectorAll("[data-card]"));
+}
+
+/* 兜底：只按 /api/config 的 cards[] 显隐（改造前的行为） */
+function applyCardsLegacy() {
   const cards = CFG.cards || [];
   DISABLED_CARDS = new Set(cards.filter((c) => c.enabled === false).map((c) => c.id));
-  document.querySelectorAll("[data-card]").forEach((el) => {
+  cardEls().forEach((el) => {
     el.style.display = DISABLED_CARDS.has(el.dataset.card) ? "none" : "";
   });
+}
+
+/* 入口：先落地兜底结果，再尝试用 /api/ui/state 覆盖（失败则保留兜底） */
+function applyCards() {
+  applyCardsLegacy();
+  fetch(apiUrl("/api/ui/state"), { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (d) applyUiState(d); })
+    .catch(() => { /* 接口未就绪：保持 /api/config 兜底结果 */ });
+}
+
+/* 按 ui_state 的 layouts.portrait.order 重排、mods[id].enabled 显隐 */
+function applyUiState(d) {
+  const layouts = d.layouts || {};
+  const lay = layouts.portrait || layouts.landscape || null;
+  if (!lay) return;
+  const order = Array.isArray(lay.order) ? lay.order : [];
+  const mods = lay.mods || {};
+  const els = cardEls();
+  if (!els.length || !order.length) return;
+
+  /* 每个 data-card 在 order 里的位次（同一模块的多个卡片位次相同） */
+  const rank = {};
+  order.forEach((mid, i) => {
+    Object.keys(CARD_TO_MOD).forEach((cid) => {
+      if (CARD_TO_MOD[cid] === mid && rank[cid] == null) rank[cid] = i;
+    });
+  });
+
+  const matched = els.filter((el) => rank[el.dataset.card] != null);
+  /* order 里一个都对不上 → 完全退回 /api/config 兜底，不动 DOM */
+  if (!matched.length) return;
+
+  /* 1) 先按 order 重排：按父容器分组，组内用「原位替换」重建顺序后依次 appendChild。
+        Array.prototype.sort 稳定，同 rank 的卡片保持原有相对顺序。 */
+  const byParent = new Map();
+  matched.forEach((el) => {
+    if (!byParent.has(el.parentNode)) byParent.set(el.parentNode, []);
+    byParent.get(el.parentNode).push(el);
+  });
+  byParent.forEach((list) => {
+    const parent = list[0].parentNode;
+    if (!parent) return;
+    const sorted = list.slice().sort((a, b) => rank[a.dataset.card] - rank[b.dataset.card]);
+    let k = 0;
+    const desired = [];
+    Array.prototype.forEach.call(parent.children, (n) => {
+      desired.push(list.indexOf(n) >= 0 ? sorted[k++] : n);
+    });
+    /* 依次 append：全部是本节点的子节点，最终顺序即为 desired */
+    desired.forEach((n) => { if (n && n.parentNode === parent) parent.appendChild(n); });
+  });
+
+  /* 2) 再按 mods[id].enabled 决定显隐；同步 DISABLED_CARDS（renderHw 按 data-card 名判断）。
+        ui_state 里没有对应模块条目的卡片，沿用 /api/config 的兜底结果。 */
+  const nextDisabled = new Set();
+  els.forEach((el) => {
+    const cid = el.dataset.card;
+    const mid = CARD_TO_MOD[cid];
+    const m = mid ? mods[mid] : null;
+    if (!m || typeof m.enabled !== "boolean") {
+      const legacyOff = DISABLED_CARDS.has(cid);
+      el.style.display = legacyOff ? "none" : "";
+      if (legacyOff) nextDisabled.add(cid);
+      return;
+    }
+    const off = m.enabled === false;
+    el.style.display = off ? "none" : "";
+    if (off) nextDisabled.add(cid);
+  });
+  DISABLED_CARDS = nextDisabled;
 }
 
 function setupComposer() {

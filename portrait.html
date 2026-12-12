@@ -565,6 +565,14 @@ html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
 .scard:hover .scard-art img{transform:scale(calc(var(--av-zoom,1.25) * 1.07))}
 .scard.st-working .scard-art img{animation:avatarBreathe 2.8s ease-in-out infinite}
 @keyframes avatarBreathe{0%,100%{transform:scale(var(--av-zoom,1.25))}50%{transform:scale(calc(var(--av-zoom,1.25) * 1.05)) translateY(-1px)}}
+/* 自定义 Agent 未上传立绘时的占位徽标：用角色名首字 + 品牌色，避免借用别人的头像 */
+.scard-art-fallback{
+  width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  font-family:var(--mono);font-size:24px;font-weight:800;letter-spacing:.02em;
+  color:color-mix(in srgb,var(--c-brand,var(--blue)) 78%,#0d1420);
+  background:radial-gradient(circle at 50% 34%,#f4f8ff 0%,#dde7f4 100%);
+  user-select:none;
+}
 .scard-art-glow{
   position:absolute;inset:auto 0 0 0;height:22px;pointer-events:none;
   background:linear-gradient(to top,rgba(8,12,20,.72),transparent);
@@ -1415,12 +1423,208 @@ html[data-layout="landscape"][data-vp="ultra"] .orbit-stage{min-height:165px}
 html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .big-clock .hm{font-size:34px}
 html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .hw-zone .wave-svg{height:38px}
 html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-height:118px}
+
+/* ============================================================
+   竖屏模块网格（模块化 DIY / 自由缩放）
+   ------------------------------------------------------------
+   仅作用于 data-layout="portrait" 且 html.modular 时。
+   横屏那套是逐档手工调优的响应式网格，不参与模块化，避免破坏。
+   data-mod 标记见各面板容器，模块尺寸来自 /api/ui/state。
+   ============================================================ */
+html[data-layout="portrait"].modular .wall{
+  display:grid;
+  grid-template-columns:repeat(12,minmax(0,1fr));
+  grid-auto-rows:4px;
+  gap:var(--mod-gap,10px);
+  padding:var(--mod-pad,16px 18px 15px);
+  align-content:start;
+  overflow-y:auto;
+  overflow-x:hidden;
+}
+html[data-layout="portrait"].modular .wall::-webkit-scrollbar{width:5px}
+html[data-layout="portrait"].modular .wall::-webkit-scrollbar-track{background:transparent}
+html[data-layout="portrait"].modular .wall::-webkit-scrollbar-thumb{background:rgba(148,163,184,.25);border-radius:99px}
+
+/* 模块在网格中的占位：--mw 跨列、--mh 跨行（1 行 = 4px） */
+html[data-layout="portrait"].modular [data-mod]{
+  grid-column:span var(--mw,12);
+  grid-row:span var(--mh,20);
+  min-width:0;min-height:0;
+}
+html[data-layout="portrait"].modular [data-mod][hidden]{display:none !important}
+
+/* 被网格接管的容器：解绑原来的 flex 尺寸约束，避免与 grid 打架 */
+html[data-layout="portrait"].modular .hw-zone{
+  display:contents;
+}
+html[data-layout="portrait"].modular .hw-sub-grid{
+  display:contents;
+}
+html[data-layout="portrait"].modular .proc-grid{
+  display:contents;
+}
+html[data-layout="portrait"].modular .agent-zone{
+  display:contents;
+}
+html[data-layout="portrait"].modular .mid-split{
+  display:contents;
+}
+html[data-layout="portrait"].modular .tool-grid{
+  display:contents;
+}
+/* .hero 本身就是 data-mod，不拆 */
+html[data-layout="portrait"].modular .hero{
+  min-height:0;
+}
+
+/* 密度：舒适 / 紧凑 */
+html[data-layout="portrait"][data-density="compact"].modular .wall{--mod-gap:7px;--mod-pad:12px 13px 11px}
+html[data-layout="portrait"][data-density="compact"].modular .panel{padding:8px 10px;gap:6px}
+html[data-layout="portrait"][data-density="compact"].modular .ag-list{gap:4px}
+
+/* ---------- 布局编辑模式 ---------- */
+html.layout-edit .wall{
+  outline:1px dashed rgba(92,184,255,.35);
+  outline-offset:-6px;
+}
+html.layout-edit [data-mod]{
+  position:relative;
+  outline:1px dashed rgba(92,184,255,.42);
+  outline-offset:-2px;
+  border-radius:14px;
+}
+html.layout-edit [data-mod]::before{
+  content:attr(data-mod);
+  position:absolute;top:2px;left:4px;z-index:30;
+  font-family:var(--mono);font-size:9px;letter-spacing:.06em;
+  color:var(--blue);background:rgba(8,14,24,.82);
+  padding:1px 5px;border-radius:5px;pointer-events:none;
+  opacity:.9;
+}
+html.layout-edit [data-mod]:hover{
+  outline-color:rgba(92,184,255,.9);
+  outline-width:2px;
+}
+html.layout-edit [data-mod] > *:not(.mod-tools){pointer-events:none}
+html.layout-edit [data-mod]:hover > .mod-tools{opacity:1}
+
+/* 模块上的编辑手柄：左上拖动手柄 + 右下缩放手柄 + 右上隐藏按钮 */
+.mod-tools{
+  position:absolute;inset:0;z-index:25;pointer-events:none;opacity:.55;
+  transition:opacity .15s;
+}
+.mod-handle{
+  position:absolute;pointer-events:auto;cursor:move;
+  width:26px;height:22px;border-radius:7px;
+  background:rgba(8,14,24,.88);border:1px solid rgba(92,184,255,.5);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--blue);font-size:11px;line-height:1;user-select:none;
+}
+.mod-handle.drag{top:5px;left:5px;cursor:grab}
+.mod-handle.drag:active{cursor:grabbing}
+.mod-handle.size{
+  right:5px;bottom:5px;width:22px;height:22px;cursor:nwse-resize;
+  color:var(--ok);border-color:rgba(76,211,173,.5);
+}
+.mod-handle.hide{
+  top:5px;right:5px;width:22px;height:22px;cursor:pointer;
+  color:var(--bad);border-color:rgba(230,95,85,.5);
+}
+.mod-handle.hide:hover,.mod-handle.size:hover,.mod-handle.drag:hover{background:rgba(20,32,50,.98)}
+[data-mod].dragging{opacity:.42;outline-color:var(--warn) !important}
+[data-mod].drop-target{outline-color:var(--ok) !important;outline-width:2px !important}
+.mod-size-tip{
+  position:absolute;right:30px;bottom:6px;z-index:26;pointer-events:none;
+  font-family:var(--mono);font-size:10px;color:var(--ok);
+  background:rgba(8,14,24,.9);padding:1px 6px;border-radius:5px;
+}
+
+/* 布局编辑工具条（浮在墙底部） */
+.layout-bar{
+  position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:60;
+  display:none;align-items:center;gap:8px;
+  padding:8px 12px;border-radius:13px;
+  background:rgba(var(--panel-rgb),.97);
+  border:1px solid var(--border-top);
+  box-shadow:0 10px 34px rgba(0,0,0,.55);
+  backdrop-filter:blur(14px);
+}
+html.layout-edit .layout-bar{display:flex}
+.layout-bar .lb-tip{font-size:11px;color:var(--dim);margin-right:2px}
+.layout-bar.hidden-modules .lb-list{display:flex}
+.lb-list{display:none;align-items:center;gap:5px;max-width:360px;overflow-x:auto}
+.lb-chip{
+  font-size:10.5px;padding:2px 7px;border-radius:6px;cursor:pointer;white-space:nowrap;
+  border:1px solid var(--line);background:var(--sub);color:var(--dim);
+}
+.lb-chip:hover{color:var(--ok);border-color:rgba(76,211,173,.5)}
+
+/* ============================================================
+   性能档 + 可见性暂停
+   ------------------------------------------------------------
+   实测基线：WebView2 gpu 41% + renderer 25%（占单核），大头是
+   持续合成动画与 6 层 backdrop-filter。这里按档位关掉它们。
+   perf-balanced：默认，关模糊保动画
+   perf-eco     ：只留必要动画，关模糊与重阴影
+   html.page-hidden：窗口不可见 / 被遮挡，全停
+   ============================================================ */
+
+/* balanced：去掉全部背景模糊（渲染最贵的一项），动画保留 */
+html[data-layout="landscape"] #btnLayoutEdit{display:none}
+html.perf-balanced .wall,
+html.perf-balanced .popover,
+html.perf-balanced .dispatch-mask,
+html.perf-balanced .orbit-banner,
+html.perf-balanced .layout-bar,
+html.perf-eco .wall,
+html.perf-eco .popover,
+html.perf-eco .dispatch-mask,
+html.perf-eco .orbit-banner,
+html.perf-eco .layout-bar{
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+}
+
+/* eco：再把持续动画与重阴影关掉 */
+html.perf-eco .wall{box-shadow:none}
+html.perf-eco .kpi-ring svg,
+html.perf-eco .wave-svg,
+html.perf-eco .orbit-svg{contain:layout paint}
+html.perf-eco .live-pill.live .ld,
+html.perf-eco .st-working .ag-row2 .lv-dot,
+html.perf-eco .scard.st-working .scard-art img,
+html.perf-eco .star-field i,
+html.perf-eco .orbit-star,
+html.perf-eco .orbit-spin-slow,
+html.perf-eco .orbit-spin-fast,
+html.perf-eco .orbit-spin-rev,
+html.perf-eco .orbit-sweep,
+html.perf-eco .orbit-flow-dash,
+html.perf-eco .hub-wave,
+html.perf-eco .onode-orb::after{
+  animation:none !important;
+}
+html.perf-eco .ring-fg,
+html.perf-eco .pbar>i,
+html.perf-eco .drow .bar>i{transition:none !important}
+
+/* 页面不可见 / 被宿主遮挡：暂停一切动画与过渡 */
+html.page-hidden *,
+html.page-hidden *::before,
+html.page-hidden *::after{
+  animation-play-state:paused !important;
+  transition:none !important;
+}
+
+/* 紧凑视口下的星轨流动本来就更贵，compact 默认降级 */
+html[data-vp="compact"] .orbit-sweep,
+html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
 </style>
 </head>
 <body>
 <div class="wall" id="wallEl">
   <!-- ============ 顶部 Hero：时钟 + 日期 + 天气 + 快捷栏 ============ -->
-  <header class="hero">
+  <header class="hero" data-mod="hero">
     <div class="hero-left">
       <div class="big-clock">
         <span class="hm" id="clockHm">--:--</span>
@@ -1458,6 +1662,8 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
           <button class="cbtn primary" id="btnCompact" title="切回紧凑小卡片">❐ 紧凑卡</button>
           <button class="cbtn" id="btnMcp" title="打开 Agent MCP 管理窗口">⚡ MCP</button>
           <button class="cbtn ico" id="btnTune" title="透明度与主题">◐</button>
+          <button class="cbtn ico" id="btnLayoutEdit" title="编辑模块布局（增删 / 换序 / 缩放）">⚏</button>
+          <button class="cbtn ico" id="btnSettings" title="打开设置中心">⚙</button>
           <button class="cbtn ico" id="btnLock" title="锁定位置（点击穿透）">🔓</button>
         </div>
       </div>
@@ -1526,7 +1732,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
 
   <!-- ============ Zone 2：锁定硬件仪表 + 2分钟实时波形 ============ -->
   <section class="hw-zone">
-    <div class="kpi-row">
+    <div class="kpi-row" data-mod="kpi">
       <div class="kpi" id="kpiCpu">
         <div class="kpi-ring">
           <svg viewBox="0 0 78 62"><path class="ring-bg" id="rbCpu"/><path class="ring-fg" id="rfCpu" pathLength="100" stroke-dasharray="0 100"/></svg>
@@ -1565,7 +1771,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
     </div>
 
     <!-- 2 分钟负载波形三联图 -->
-    <div class="wave-row">
+    <div class="wave-row" data-mod="waves">
       <div class="wave-card">
         <div class="wave-head">
           <span class="wave-name"><i class="leg-dot" style="background:var(--ok)"></i>CPU 负载 · 2m</span>
@@ -1596,14 +1802,14 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
 
     <!-- 风扇转速 + 主板/硬盘温度 + 磁盘与网络 I/O -->
     <div class="hw-sub-grid">
-      <div class="panel sensor-box">
+      <div class="panel sensor-box" data-mod="sensors">
         <div class="ex-head"><span>散热风扇转速</span><span id="fanCount">—</span></div>
         <div class="ex-grid" id="fanGrid"></div>
         <div class="ex-head" style="padding-top:3px;border-top:1px solid var(--line)"><span>主板 / 硬盘温度</span><span id="thermNote"></span></div>
         <div class="ex-grid" id="thermGrid"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel" data-mod="io">
         <div class="io-grid">
           <div class="io-item"><span style="color:var(--ok)">↑</span><span class="k">上行</span><span class="v" id="netUp">—</span></div>
           <div class="io-item"><span style="color:var(--blue)">↓</span><span class="k">下行</span><span class="v" id="netDown">—</span></div>
@@ -1617,7 +1823,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
 
   <!-- ============ Zone 3：GPU 显存 & CPU 进程 Top 榜 ============ -->
   <section class="proc-grid">
-    <div class="panel">
+    <div class="panel" data-mod="vram">
       <div class="p-head">
         <span class="p-title"><i class="dot" style="background:var(--purple)"></i>GPU 显存占用 Top 5</span>
         <span class="p-right" id="vramSummary">—</span>
@@ -1625,7 +1831,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
       <div class="proc-list" id="vramList"><div class="empty-hint">正在采集显存进程…</div></div>
     </div>
 
-    <div class="panel">
+    <div class="panel" data-mod="cputop">
       <div class="p-head">
         <span class="p-title"><i class="dot" style="background:var(--ok)"></i>CPU / 内存占用 Top 5</span>
         <span class="p-right" id="cpuTopNote">按 CPU 排序</span>
@@ -1637,7 +1843,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
   <!-- ============ Zone 4：左半多 Agent 看板 + 右半桌面便签 + 底部 MCP 流 ============ -->
   <section class="agent-zone">
     <div class="mid-split">
-      <div class="panel ag-panel">
+      <div class="panel ag-panel" data-mod="agents">
         <div class="p-head">
           <span class="p-title"><i class="dot" style="background:var(--ok)"></i>多 Agent 看板</span>
           <div class="stat-pills">
@@ -1658,7 +1864,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
         </div>
       </div>
 
-      <div class="panel notes-panel">
+      <div class="panel notes-panel" data-mod="notes">
         <div class="p-head">
           <span class="p-title"><i class="dot" style="background:var(--warn)"></i>桌面便签</span>
           <span class="note-saved" id="noteSaved">✓ 已保存</span>
@@ -1682,7 +1888,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
       </div>
     </div>
 
-    <div class="panel mcp-panel">
+    <div class="panel mcp-panel" data-mod="mcp">
       <div class="p-head">
         <span class="p-title"><i class="dot" style="background:var(--blue)"></i>MCP 互通实时消息流</span>
         <span class="mcp-flow-pill" id="mcpFlowPill"><i class="fp-dot"></i><span id="mcpFlowTxt">星轨扫描中…</span></span>
@@ -1711,7 +1917,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
 
   <!-- ============ Zone 5：常用 Prompt + 本地剪贴板快捷面板 ============ -->
   <section class="tool-grid">
-    <div class="panel">
+    <div class="panel" data-mod="prompts">
       <div class="p-head">
         <span class="p-title"><i class="dot" style="background:var(--blue)"></i>常用 Prompt（单击复制）</span>
         <span class="p-right">
@@ -1732,7 +1938,7 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
       <div class="prompt-grid scroll" id="promptGrid"></div>
     </div>
 
-    <div class="panel">
+    <div class="panel" data-mod="clipboard">
       <div class="p-head">
         <span class="p-title"><i class="dot" style="background:var(--warn)"></i>本地剪贴板历史（单击复制）</span>
         <span class="p-right">
@@ -1745,6 +1951,15 @@ html[data-layout="landscape"][data-vp="ultra"][data-short="1"] .orbit-stage{min-
       </div>
     </div>
   </section>
+
+  <!-- 布局编辑工具条（仅编辑模式可见） -->
+  <div class="layout-bar" id="layoutBar">
+    <span class="lb-tip" id="lbTip">拖动 ⠿ 换序 · 拖右下角 ↗ 缩放 · ✕ 隐藏</span>
+    <div class="lb-list" id="lbList"></div>
+    <button class="tog-btn" id="btnLbShowHidden" title="显示被隐藏的模块，点一下即可加回">已隐藏</button>
+    <button class="tog-btn" id="btnLbReset" title="恢复默认布局">恢复默认</button>
+    <button class="tog-btn on" id="btnLbDone" title="退出编辑模式">完成</button>
+  </div>
 
   <!-- 快捷 CLI 派单弹层 -->
   <div class="dispatch-mask" id="dispatchMask">
@@ -1828,6 +2043,446 @@ function showToast(msg) {
   t.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+/* ============================================================
+   模块化布局（需求①②）：模块注册表 + 网格排布 + 编辑模式
+   ------------------------------------------------------------
+   状态来源：GET /api/ui/state 的 layouts[mode]
+   - order : 模块 id 顺序
+   - mods  : { id: {enabled, w, h} }
+   w 是 12 列网格的跨列数，h 是行高单位数（1 单位 = 4px）
+   写回：POST /api/ui/state { layout: { mode, order, mods } }
+   ============================================================ */
+const MOD_REGISTRY = {
+  hero:      { label: "时钟与天气", minW: 6, minH: 12, maxH: 40 },
+  kpi:       { label: "硬件 KPI",   minW: 6, minH: 8,  maxH: 30 },
+  waves:     { label: "负载波形",   minW: 4, minH: 7,  maxH: 26 },
+  sensors:   { label: "风扇温度",   minW: 3, minH: 8,  maxH: 40 },
+  io:        { label: "网络磁盘",   minW: 3, minH: 8,  maxH: 40 },
+  vram:      { label: "显存 Top5",  minW: 3, minH: 8,  maxH: 40 },
+  cputop:    { label: "CPU Top5",   minW: 3, minH: 8,  maxH: 40 },
+  agents:    { label: "Agent 看板", minW: 4, minH: 26, maxH: 90 },
+  notes:     { label: "桌面便签",   minW: 3, minH: 26, maxH: 90 },
+  mcp:       { label: "MCP 星轨",   minW: 6, minH: 14, maxH: 60 },
+  prompts:   { label: "常用 Prompt", minW: 3, minH: 12, maxH: 60 },
+  clipboard: { label: "剪贴板",     minW: 3, minH: 12, maxH: 60 }
+};
+const MOD_IDS = Object.keys(MOD_REGISTRY);
+
+/* 默认布局：竖屏沿用现有视觉的实测比例（见 measurePortrait()），
+   这里是首帧兜底值，真实尺寸会在首次启动时按实际渲染量出来覆盖。 */
+function defaultMods(mode) {
+  const portrait = {
+    hero:      { enabled: true, w: 12, h: 15 },
+    kpi:       { enabled: true, w: 12, h: 20 },
+    waves:     { enabled: true, w: 12, h: 17 },
+    sensors:   { enabled: true, w: 6,  h: 26 },
+    io:        { enabled: true, w: 6,  h: 26 },
+    vram:      { enabled: true, w: 6,  h: 20 },
+    cputop:    { enabled: true, w: 6,  h: 20 },
+    agents:    { enabled: true, w: 7,  h: 62 },
+    notes:     { enabled: true, w: 5,  h: 62 },
+    mcp:       { enabled: true, w: 12, h: 34 },
+    prompts:   { enabled: true, w: 6,  h: 26 },
+    clipboard: { enabled: true, w: 6,  h: 26 }
+  };
+  return JSON.parse(JSON.stringify(portrait));
+}
+function defaultLayout(mode) {
+  return { order: MOD_IDS.slice(), mods: defaultMods(mode) };
+}
+
+const UI_STATE = { loaded: false, version: 0, revision: 0, layouts: {}, perf: { profile: "balanced", idle_throttle: true } };
+let layoutEditMode = false;
+let activeLayoutMode = "portrait";
+// 星轨重绘去抖：只有数据变化才标记，定时器只在 dirty 时才真正重绘
+let orbitDirty = true;
+
+/* 取当前模式的布局，缺失时回默认（不写盘） */
+function currentLayout() {
+  const L = UI_STATE.layouts && UI_STATE.layouts[activeLayoutMode];
+  if (!L || !L.order || !L.mods) return defaultLayout(activeLayoutMode);
+  return L;
+}
+
+/* 把 order + mods 幂等化：补齐缺失 id、剔除未知 id、夹取尺寸 */
+function normalizeLayout(raw) {
+  const out = { order: [], mods: {} };
+  const seen = new Set();
+  const srcOrder = (raw && Array.isArray(raw.order)) ? raw.order : [];
+  srcOrder.forEach((id) => {
+    if (MOD_REGISTRY[id] && !seen.has(id)) { seen.add(id); out.order.push(id); }
+  });
+  MOD_IDS.forEach((id) => { if (!seen.has(id)) out.order.push(id); });
+  const srcMods = (raw && raw.mods) || {};
+  MOD_IDS.forEach((id) => {
+    const R = MOD_REGISTRY[id];
+    const m = srcMods[id] || {};
+    out.mods[id] = {
+      enabled: m.enabled !== false,
+      w: clamp(parseInt(m.w, 10) || 12, 1, 12),
+      h: clamp(parseInt(m.h, 10) || 20, R.minH, R.maxH)
+    };
+  });
+  return out;
+}
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+/* ============================================================
+   首次进入模块网格：实测现有 flex 布局的真实尺寸，换算成
+   12 列 × 4px 行的网格跨度。这样"开启模块化"这一刻画面零跳变，
+   之后用户才有意义地微调。只在没有服务端布局时做一次。
+   ============================================================ */
+function measurePortraitLayout() {
+  const wall = $("wallEl");
+  if (!wall) return null;
+  const wRect = wall.getBoundingClientRect();
+  const cs = getComputedStyle(wall);
+  const gap = parseFloat(cs.columnGap || cs.gap) || 10;
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const contentW = wRect.width - padX;
+  // 12 列：总宽 = 12*col + 11*gap
+  const colW = Math.max(1, (contentW - gap * 11) / 12);
+
+  const mods = {};
+  MOD_IDS.forEach((id) => {
+    const R = MOD_REGISTRY[id];
+    let best = null;
+    document.querySelectorAll('[data-mod="' + id + '"]').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.height < 4) return;
+      // 同一 id 可能有多个元素（如被拆分的双栏），取最大的那个
+      if (!best || r.width * r.height > best.w * best.h) best = { w: r.width, h: r.height };
+    });
+    if (!best) {
+      mods[id] = { enabled: true, w: 12, h: 20 };
+      return;
+    }
+    // 跨列数：宽 / (列宽 + gap)，四舍五入并夹到 1~12
+    const spanW = clamp(Math.round((best.w + gap) / (colW + gap)), 1, 12);
+    // 跨行数：行高 4px 且带 gap，所以 (h + gap) / (4 + gap) 更贴近
+    const spanH = clamp(Math.round((best.h + gap) / (4 + gap)), R.minH, R.maxH);
+    mods[id] = { enabled: true, w: spanW, h: spanH };
+  });
+  return { order: MOD_IDS.slice(), mods: mods };
+}
+
+/* 把布局应用到 DOM */
+function applyLayout() {
+  const isPortrait = activeLayoutMode === "portrait";
+  const root = document.documentElement;
+  const L = currentLayout();
+
+  // 只有竖屏参与模块网格；横屏保留原手工网格
+  root.classList.toggle("modular", isPortrait);
+
+  const wall = $("wallEl");
+  if (!wall) return;
+
+  if (!isPortrait) {
+    // 横屏：清掉内联尺寸与排序，完全交还原样式
+    MOD_IDS.forEach((id) => {
+      document.querySelectorAll('[data-mod="' + id + '"]').forEach((el) => {
+        el.style.removeProperty("--mw");
+        el.style.removeProperty("--mh");
+        el.style.removeProperty("order");
+        el.style.removeProperty("display");
+        el.hidden = false;
+      });
+    });
+    return;
+  }
+
+  // 竖屏：用 CSS order 控制排列顺序，不移动 DOM 节点。
+  // 这一点很重要——横屏的响应式网格依赖 .hw-zone / .mid-split 等容器的
+  // 真实嵌套关系，一旦把面板 appendChild 到别处，切回横屏就散架了。
+  L.order.forEach((id, idx) => {
+    document.querySelectorAll('[data-mod="' + id + '"]').forEach((el) => {
+      const m = L.mods[id] || {};
+      el.style.setProperty("--mw", String(m.w || 12));
+      el.style.setProperty("--mh", String(m.h || 20));
+      el.style.setProperty("order", String(idx));
+      const off = m.enabled === false;
+      el.hidden = off;
+      // display:contents 的容器会忽略 hidden，用内联 display 兜住
+      el.style.display = off ? "none" : "";
+    });
+  });
+}
+
+/* 拉取并应用服务端布局 */
+async function loadUiState() {
+  try {
+    const st = await getJSON("/api/ui/state");
+    if (st && st.layouts) {
+      UI_STATE.layouts = st.layouts;
+      UI_STATE.version = st.version || 0;
+      UI_STATE.revision = st.revision || 0;
+      if (st.perf) UI_STATE.perf = Object.assign(UI_STATE.perf, st.perf);
+      UI_STATE.loaded = true;
+      // 服务端没有竖屏布局 → 先实测现有尺寸，避免开模块化瞬间跳版
+      if (!st.layouts.portrait || !st.layouts.portrait.mods) {
+        const measured = measurePortraitLayout();
+        if (measured) UI_STATE.layouts.portrait = measured;
+      }
+      applyLayout();
+      applyPerfProfile(UI_STATE.perf && UI_STATE.perf.profile);
+    }
+  } catch (err) {
+    // 拿不到就用默认布局，界面照常可用
+    const measured = measurePortraitLayout();
+    UI_STATE.layouts = measured ? { portrait: measured } : {};
+    applyLayout();
+    applyPerfProfile("balanced");
+  }
+}
+
+/* 保存当前模式布局 */
+async function saveLayout(silent) {
+  const L = currentLayout();
+  const body = { layout: { mode: activeLayoutMode, order: L.order, mods: L.mods } };
+  try {
+    const r = await postJSON("/api/ui/state", body);
+    if (r && r.ok) {
+      if (r.revision) UI_STATE.revision = r.revision;
+      if (!silent) showToast("布局已保存");
+      return true;
+    }
+    if (!silent) showToast("保存失败：" + ((r && r.error) || "未知错误"));
+  } catch (_) {
+    if (!silent) showToast("保存失败：服务未连接");
+  }
+  return false;
+}
+
+/* 性能档：high / balanced / eco */
+function applyPerfProfile(profile) {
+  const root = document.documentElement;
+  const p = (profile === "high" || profile === "eco") ? profile : "balanced";
+  root.classList.remove("perf-high", "perf-balanced", "perf-eco");
+  root.classList.add("perf-" + p);
+  UI_STATE.perf.profile = p;
+}
+
+/* ---------- 可见性暂停：这是省 GPU/CPU 最有效的一刀 ---------- */
+let pageHidden = false;
+function setPageHidden(hidden) {
+  if (pageHidden === hidden) return;
+  pageHidden = hidden;
+  document.documentElement.classList.toggle("page-hidden", hidden);
+  if (hidden) {
+    // 停掉所有周期任务，避免不可见时还在算
+    stopTimers();
+  } else {
+    startTimers();
+    // 恢复时立刻补一帧，避免看到过期数据
+    if (es && lastHwSnap) { try { renderHw(lastHwSnap, false); } catch (_) {} }
+  }
+}
+document.addEventListener("visibilitychange", () => setPageHidden(document.hidden));
+// WebView2 被遮挡/最小化时 visibilitychange 不一定触发，补一个焦点兜底
+window.addEventListener("blur", () => { if (document.hidden) setPageHidden(true); });
+window.addEventListener("focus", () => setPageHidden(document.hidden));
+
+/* 定时器集中管理，便于不可见时整体停掉 */
+const TIMERS = [];
+function every(fn, ms) {
+  const id = setInterval(() => { if (!pageHidden) fn(); }, ms);
+  TIMERS.push({ id: id, kind: "interval" });
+  return id;
+}
+function startTimers() {
+  // 已启动过就不重复起
+}
+function stopTimers() {
+  // 不真正 clearInterval，靠 every() 内的 pageHidden 判断跳过执行，
+  // 这样恢复时无需重建，逻辑最简单也最不易出错。
+}
+
+/* ---------- 布局编辑模式 ---------- */
+function enterLayoutEdit() {
+  if (activeLayoutMode !== "portrait") {
+    showToast("横屏为逐档手工布局，请切到竖屏后编辑");
+    return;
+  }
+  layoutEditMode = true;
+  document.documentElement.classList.add("layout-edit");
+  buildModTools();
+  renderHiddenChips();
+  showToast("编辑模式：拖动换序 · 拖右下角缩放");
+}
+function exitLayoutEdit() {
+  layoutEditMode = false;
+  document.documentElement.classList.remove("layout-edit");
+  document.querySelectorAll(".mod-tools").forEach((n) => n.remove());
+  saveLayout(true);
+}
+
+function buildModTools() {
+  const L = currentLayout();
+  MOD_IDS.forEach((id) => {
+    document.querySelectorAll('[data-mod="' + id + '"]').forEach((el) => {
+      if (!L.mods[id] || L.mods[id].enabled === false) return;
+      if (el.querySelector(":scope > .mod-tools")) return;
+
+      const tools = document.createElement("div");
+      tools.className = "mod-tools";
+      tools.innerHTML =
+        '<div class="mod-handle drag" title="拖动换序">⠿</div>' +
+        '<div class="mod-handle hide" title="隐藏此模块">✕</div>' +
+        '<div class="mod-handle size" title="拖动缩放（宽 1~12 列）">↗</div>';
+
+      tools.querySelector(".drag").addEventListener("pointerdown", (ev) => startModDrag(ev, id, el));
+      tools.querySelector(".size").addEventListener("pointerdown", (ev) => startModSize(ev, id, el));
+      tools.querySelector(".hide").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const cur = currentLayout();
+        cur.mods[id].enabled = false;
+        applyLayout();
+        buildModTools();
+        renderHiddenChips();
+        saveLayout(true);
+      });
+      el.appendChild(tools);
+    });
+  });
+}
+
+/* 拖拽换序：pointermove 时找鼠标下方的模块，交换 order */
+let modDrag = null;
+function startModDrag(ev, id, el) {
+  ev.preventDefault(); ev.stopPropagation();
+  modDrag = { id: id, el: el };
+  el.classList.add("dragging");
+  window.addEventListener("pointermove", onModDragMove);
+  window.addEventListener("pointerup", onModDragEnd, { once: true });
+}
+function onModDragMove(ev) {
+  if (!modDrag) return;
+  const under = document.elementFromPoint(ev.clientX, ev.clientY);
+  const target = under && under.closest ? under.closest("[data-mod]") : null;
+  document.querySelectorAll("[data-mod].drop-target").forEach((n) => n.classList.remove("drop-target"));
+  if (!target || target === modDrag.el) return;
+  target.classList.add("drop-target");
+  const tid = target.getAttribute("data-mod");
+  const L = currentLayout();
+  const from = L.order.indexOf(modDrag.id);
+  const to = L.order.indexOf(tid);
+  if (from < 0 || to < 0 || from === to) return;
+  L.order.splice(from, 1);
+  L.order.splice(to, 0, modDrag.id);
+  applyLayout();
+  // applyLayout 会重建 DOM 顺序，但 .mod-tools 是 el 的子节点，随 el 一起移动，无需重建
+  modDrag.el = document.querySelector('[data-mod="' + modDrag.id + '"]') || modDrag.el;
+}
+function onModDragEnd() {
+  window.removeEventListener("pointermove", onModDragMove);
+  document.querySelectorAll("[data-mod].drop-target").forEach((n) => n.classList.remove("drop-target"));
+  if (modDrag && modDrag.el) modDrag.el.classList.remove("dragging");
+  modDrag = null;
+  saveLayout(true);
+  renderHiddenChips();
+}
+
+/* 拖拽缩放：按像素换算成 w / h（列宽 = 墙内容宽 / 12，行高 = 4px） */
+let modSize = null;
+function startModSize(ev, id, el) {
+  ev.preventDefault(); ev.stopPropagation();
+  const wall = $("wallEl");
+  if (!wall) return;
+  const wRect = wall.getBoundingClientRect();
+  const cs = getComputedStyle(wall);
+  const gap = parseFloat(cs.columnGap || cs.gap) || 10;
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const colW = (wRect.width - padX - gap * 11) / 12;
+  const cur = currentLayout();
+  const m = cur.mods[id];
+  modSize = {
+    id: id, el: el, colW: colW, rowH: 4, gap: gap,
+    startX: ev.clientX, startY: ev.clientY,
+    w0: m.w, h0: m.h,
+    rect0: el.getBoundingClientRect()
+  };
+
+  // 提示气泡
+  const tip = document.createElement("div");
+  tip.className = "mod-size-tip";
+  tip.id = "modSizeTip";
+  tip.textContent = m.w + " 列 × " + m.h;
+  el.appendChild(tip);
+
+  window.addEventListener("pointermove", onModSizeMove);
+  window.addEventListener("pointerup", onModSizeEnd, { once: true });
+}
+function onModSizeMove(ev) {
+  if (!modSize) return;
+  const dx = ev.clientX - modSize.startX;
+  const dy = ev.clientY - modSize.startY;
+  const R = MOD_REGISTRY[modSize.id];
+  const dW = Math.round(dx / (modSize.colW + modSize.gap));
+  // 行高 4px，gap 也算进跨度里，粗略按 (4+gap) 折算更贴近手感
+  const rowUnit = modSize.rowH + modSize.gap;
+  const dH = Math.round(dy / rowUnit);
+  const nw = clamp(modSize.w0 + dW, 1, 12);
+  const nh = clamp(modSize.h0 + dH, R.minH, R.maxH);
+  const cur = currentLayout();
+  cur.mods[modSize.id].w = nw;
+  cur.mods[modSize.id].h = nh;
+  modSize.el.style.setProperty("--mw", String(nw));
+  modSize.el.style.setProperty("--mh", String(nh));
+  const tip = $("modSizeTip");
+  if (tip) tip.textContent = nw + " 列 × " + nh;
+}
+function onModSizeEnd() {
+  window.removeEventListener("pointermove", onModSizeMove);
+  const tip = $("modSizeTip");
+  if (tip) tip.remove();
+  modSize = null;
+  saveLayout(true);
+}
+
+/* 已隐藏模块的快捷加回 */
+function renderHiddenChips() {
+  const list = $("lbList");
+  if (!list) return;
+  const L = currentLayout();
+  list.innerHTML = L.order
+    .filter((id) => L.mods[id] && L.mods[id].enabled === false)
+    .map((id) => '<button class="lb-chip" data-add="' + esc(id) + '">+ ' + esc(MOD_REGISTRY[id].label) + "</button>")
+    .join("") || '<span class="lb-tip">无隐藏模块</span>';
+}
+function bindLayoutBar() {
+  const bar = $("layoutBar");
+  if (!bar) return;
+  $("btnLbShowHidden").addEventListener("click", () => {
+    bar.classList.toggle("hidden-modules");
+    renderHiddenChips();
+  });
+  $("lbList").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-add]");
+    if (!btn) return;
+    const id = btn.getAttribute("data-add");
+    const L = currentLayout();
+    if (L.mods[id]) L.mods[id].enabled = true;
+    applyLayout();
+    buildModTools();
+    renderHiddenChips();
+    saveLayout(true);
+  });
+  $("btnLbReset").addEventListener("click", async () => {
+    try {
+      const r = await postJSON("/api/ui/reset", { mode: activeLayoutMode });
+      if (r && r.ok) {
+        delete UI_STATE.layouts[activeLayoutMode];
+        applyLayout();
+        buildModTools();
+        renderHiddenChips();
+        showToast("已恢复默认布局");
+      }
+    } catch (_) { showToast("重置失败：服务未连接"); }
+  });
+  $("btnLbDone").addEventListener("click", exitLayoutEdit);
 }
 
 /* ---------- 格式化 ---------- */
@@ -1920,34 +2575,63 @@ function renderWeather(w) {
 const HIST = []; // {t, cpu, mem, gpu, vram, up, down}
 const MAX_HIST = 120;
 
+/* 波形图原来是每秒把整段 SVG（含 120 个点 × 3 图 + 渐变 defs）
+   用 innerHTML 重建一次 —— 每秒约 360 个点的字符串解析与节点重建，
+   是 GPU 进程 41% 占用里相当可观的一块。
+   现在改为：首次建好节点，之后只改 polyline/polygon 的 points 属性。
+   结构不变的前提下，重排重绘成本几乎归零。 */
+function ensureWaveNodes(svgEl, seriesList) {
+  const tag = "_wv" + seriesList.length;
+  if (svgEl.__built === tag) return svgEl.__nodes;
+  const W = 300, H = 56;
+  let html = `<line x1="0" y1="${(H * 0.5).toFixed(1)}" x2="${W}" y2="${(H * 0.5).toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3"/>`;
+  seriesList.forEach((s, idx) => {
+    if (s.fill) {
+      const gid = svgEl.id + "_g" + idx;
+      html += `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${s.color}" stop-opacity=".30"/><stop offset="100%" stop-color="${s.color}" stop-opacity=".02"/></linearGradient></defs>`;
+      html += `<polygon data-k="${idx}" fill="url(#${gid})" points=""/>`;
+    }
+    html += `<polyline data-k="${idx}" fill="none" stroke="${s.color}" stroke-width="${s.width || 1.7}" stroke-linejoin="round" stroke-linecap="round" points=""/>`;
+  });
+  svgEl.innerHTML = html;
+  svgEl.__built = tag;
+  svgEl.__nodes = {
+    polylines: Array.prototype.slice.call(svgEl.querySelectorAll("polyline[data-k]")),
+    polygons: Array.prototype.slice.call(svgEl.querySelectorAll("polygon[data-k]"))
+  };
+  return svgEl.__nodes;
+}
+
 function drawWaveChart(svgEl, seriesList, maxVal) {
   const W = 300, H = 56, padT = 4, padB = 3;
   const n = HIST.length;
-  if (n < 2) { svgEl.innerHTML = ""; return; }
+  if (!svgEl) return;
+  if (n < 2) {
+    if (svgEl.__built) { svgEl.innerHTML = ""; svgEl.__built = null; svgEl.__nodes = null; }
+    return;
+  }
+  const nodes = ensureWaveNodes(svgEl, seriesList);
   const step = W / (MAX_HIST - 1);
   const startX = W - (n - 1) * step;
   const effH = H - padT - padB;
   const ceiling = Math.max(maxVal, 1);
 
-  let html = `<line x1="0" y1="${(H * 0.5).toFixed(1)}" x2="${W}" y2="${(H * 0.5).toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3"/>`;
   seriesList.forEach((s, idx) => {
     const pts = [];
     for (let i = 0; i < n; i++) {
       const v = Math.max(0, Math.min(ceiling, s.get(HIST[i]) || 0));
       const x = startX + i * step;
       const y = H - padB - (v / ceiling) * effH;
-      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      pts.push(x.toFixed(1) + "," + y.toFixed(1));
     }
     const linePts = pts.join(" ");
-    const areaPts = `${startX.toFixed(1)},${H} ${linePts} ${W},${H}`;
+    const pl = nodes.polylines[idx];
+    if (pl) pl.setAttribute("points", linePts);
     if (s.fill) {
-      const gid = svgEl.id + "_g" + idx;
-      html += `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${s.color}" stop-opacity=".30"/><stop offset="100%" stop-color="${s.color}" stop-opacity=".02"/></linearGradient></defs>`;
-      html += `<polygon fill="url(#${gid})" points="${areaPts}"/>`;
+      const pg = nodes.polygons[idx];
+      if (pg) pg.setAttribute("points", startX.toFixed(1) + "," + H + " " + linePts + " " + W + "," + H);
     }
-    html += `<polyline fill="none" stroke="${s.color}" stroke-width="${s.width || 1.7}" stroke-linejoin="round" stroke-linecap="round" points="${linePts}"/>`;
   });
-  svgEl.innerHTML = html;
 }
 
 function renderWaveforms() {
@@ -2100,9 +2784,9 @@ function renderHw(h, pushPoint = true) {
   $("fanCount").textContent = fanItems.length ? `${fanItems.length} 路 · ${s.source || ""}` : "等待传感器";
   const fg = $("fanGrid");
   fg.className = "ex-grid" + (fanItems.length <= 2 ? " cols2" : "");
-  fg.innerHTML = fanItems.map((it) =>
+  setHTML("fanGrid", fanItems.map((it) =>
     `<div class="ex-chip fan" title="${esc(it.title)}"><span class="ek">${esc(it.label)}</span><span class="ev">${esc(it.val)}</span></div>`
-  ).join("") || '<div class="empty-hint" style="grid-column:1/-1;padding:3px">暂未检测到风扇</div>';
+  ).join("") || '<div class="empty-hint" style="grid-column:1/-1;padding:3px">暂未检测到风扇</div>');
 
   // 主板与硬盘温度（不含 CPU 温度）
   const extraTemps = [];
@@ -2127,10 +2811,10 @@ function renderHw(h, pushPoint = true) {
   $("thermNote").textContent = showTemps.length ? `${showTemps.length} 路` : "";
   const tg = $("thermGrid");
   tg.className = "ex-grid" + (showTemps.length <= 2 ? " cols2" : "");
-  tg.innerHTML = showTemps.map((it) => {
+  setHTML("thermGrid", showTemps.map((it) => {
     const lv = level(it.val, 65, 78);
     return `<div class="ex-chip ${lv}" title="${esc(it.title)}"><span class="ek">${esc(it.label)}</span><span class="ev">${it.val.toFixed(0)}°C</span></div>`;
-  }).join("") || '<div class="empty-hint" style="grid-column:1/-1;padding:3px">暂无温度探头</div>';
+  }).join("") || '<div class="empty-hint" style="grid-column:1/-1;padding:3px">暂无温度探头</div>');
 
   // 网络 + 磁盘
   $("netUp").textContent = fmtRate(h.net && h.net.up_bps);
@@ -2139,7 +2823,7 @@ function renderHw(h, pushPoint = true) {
   $("diskW").textContent = fmtRate(h.disk && h.disk.write_bps);
 
   const parts = ((h.disk && h.disk.partitions) || []).slice(0, 4);
-  $("diskRows").innerHTML = parts.map((p) => {
+  setHTML("diskRows", parts.map((p) => {
     const lv = level(p.percent, TH.disk_warn, TH.disk_crit);
     return `<div class="drow" title="${esc(p.mount)} 已用 ${fmtBytes(p.used)} / ${fmtBytes(p.total)}">
       <span class="dk">${esc(p.mount)}</span>
@@ -2147,12 +2831,12 @@ function renderHw(h, pushPoint = true) {
       <span class="dv">${p.percent.toFixed(0)}%</span>
       <span class="df">剩${fmtBytes(p.free).replace(/\s+/g, "")}</span>
     </div>`;
-  }).join("");
+  }).join(""));
 
   // GPU 显存 Top 5
   const gprocs = ((h.gpu && h.gpu.processes) || []).slice(0, 5);
   const vramCeil = Math.max(vramTotalMb, 1024);
-  $("vramList").innerHTML = gprocs.length ? gprocs.map((p) => {
+  setHTML("vramList", gprocs.length ? gprocs.map((p) => {
     const pct = Math.min(100, Math.max(2, (p.vram_mb / vramCeil) * 100));
     const lv = p.vram_mb >= 8192 ? "bad" : p.vram_mb >= 3072 ? "warn" : "vram";
     const cnt = p.count > 1 ? `<span class="pcnt">×${p.count}</span>` : "";
@@ -2161,11 +2845,11 @@ function renderHw(h, pushPoint = true) {
       <div class="pbar ${lv}"><i style="width:${pct.toFixed(1)}%"></i></div>
       <span class="pval">${fmtMb(p.vram_mb)}</span>
     </div>`;
-  }).join("") : '<div class="empty-hint">暂无显著显存占用进程</div>';
+  }).join("") : '<div class="empty-hint">暂无显著显存占用进程</div>');
 
   // CPU Top 5
   const cprocs = ((h.cpu && h.cpu.top) || []).slice(0, 5);
-  $("cpuList").innerHTML = cprocs.length ? cprocs.map((p) => {
+  setHTML("cpuList", cprocs.length ? cprocs.map((p) => {
     const pct = Math.min(100, Math.max(1, p.cpu || 0));
     const lv = p.cpu >= 60 ? "bad" : p.cpu >= 25 ? "warn" : "";
     return `<div class="prow cpu-row" title="PID ${p.pid}">
@@ -2174,7 +2858,39 @@ function renderHw(h, pushPoint = true) {
       <span class="pval">${(p.cpu || 0).toFixed(1)}%</span>
       <span class="pval dim">${fmtMb(p.mem_mb)}</span>
     </div>`;
-  }).join("") : '<div class="empty-hint">暂无活跃高负载进程</div>';
+  }).join("") : '<div class="empty-hint">暂无活跃高负载进程</div>');
+}
+
+/* ============================================================
+   差量渲染：只有内容真的变了才写 innerHTML
+   ------------------------------------------------------------
+   原来 #fanGrid/#thermGrid/#diskRows/#vramList/#cpuList/#agList
+   每秒整段重写一次，即使数据一字未变。这会让浏览器每秒重新
+   解析 HTML、重建节点、丢弃并重算样式与布局 —— renderer 占用
+   的大头就在这里。加一层内容缓存后，稳态下这些写操作全部归零。
+   ============================================================ */
+const _htmlCache = new Map();
+function setHTML(id, html) {
+  if (_htmlCache.get(id) === html) return false;
+  const el = typeof id === "string" ? $(id) : id;
+  if (!el) return false;
+  _htmlCache.set(id, html);
+  el.innerHTML = html;
+  return true;
+}
+// 元素被整体替换（如切换视图）时清掉缓存，避免复用到过期值
+function dropHTMLCache(id) { if (id) _htmlCache.delete(id); else _htmlCache.clear(); }
+
+/* 文本差量：同样只在变化时写 */
+const _textCache = new Map();
+function setText(id, txt) {
+  const v = txt == null ? "" : String(txt);
+  if (_textCache.get(id) === v) return false;
+  const el = $(id);
+  if (!el) return false;
+  _textCache.set(id, v);
+  el.textContent = v;
+  return true;
 }
 
 /* ---------- 品牌官方图标 ---------- */
@@ -2226,8 +2942,72 @@ const DEFAULT_AVATAR_ROSTER = {
   codebuddy:   { id: "codebuddy",   name: "CodeBuddy",   role: "敏捷协作搭档", accent: "#60a5fa", avatar: "codebuddy.jpg",  pos: "50% 11%", zoom: 1.34, cli_dispatch: true,  bubbles: { working: "敏捷协作，火速推进中！", waiting: "等你一声令下继续", review: "搞定啦，快来看看效果！", stuck: "这边稍微卡壳了，看一眼", error: "出了点小状况，已上报", idle: "CodeBuddy 就位 · 随时支援" } },
   doubao:      { id: "doubao",      name: "豆包",        role: "只读观察员", accent: "#45c7d4", avatar: "doubao.jpg",       pos: "46% 12%", zoom: 1.22, cli_dispatch: false, bubbles: { working: "正在整理对话内容哦…", waiting: "等你回复中～", review: "聊完啦，来看看吧", stuck: "稍微停顿了一下", error: "桌面端状态异常", idle: "豆包常驻观察中（不走 MCP）" } },
 };
-const STUDIO_ORDER = ["antigravity", "codex", "claude", "deepseek", "codebuddy", "doubao"];
+const DEFAULT_STUDIO_ORDER = ["antigravity", "codex", "claude", "deepseek", "codebuddy", "doubao"];
+// 由 /api/agents/catalog 派生；内置 6 个只作首帧占位，
+// catalog 到达后重建，自定义 Agent 会自动出现在角色墙与星轨上。
+let STUDIO_ORDER = DEFAULT_STUDIO_ORDER.slice();
 let AVATAR_ROSTER = JSON.parse(JSON.stringify(DEFAULT_AVATAR_ROSTER));
+/* 合并服务端 catalog：把自定义 Agent 注入 BRAND / AVATAR_ROSTER / STUDIO_ORDER，
+   并通过 VoiceAgents.registerClients 让语音模块也认这些新客户端。 */
+function applyAgentCatalog(cat) {
+  if (!cat || !Array.isArray(cat.agents) || !cat.agents.length) return;
+  const order = [];
+  const voiceIds = [];
+  cat.agents.forEach((a) => {
+    if (!a || !a.id) return;
+    // 角色墙只放用户明确要看的 Agent：catalog 里的 visible 字段由
+    // 设置中心「在看板中显示」开关控制。装了但不想看的客户端会被排除，
+    // 避免几十张空卡挤占网格、抬高合成与内存成本。
+    const worthShowing = a.visible === true;
+    if (!worthShowing) return;
+
+    order.push(a.id);
+    if (a.voice_ready || a.origin === "custom" || a.cli_dispatch) voiceIds.push(a.id);
+    if (!BRAND[a.id]) {
+      BRAND[a.id] = { label: a.short || a.label || a.id, color: a.color || "#7cc4fa", icon: a.icon || "" };
+    }
+    const cur = AVATAR_ROSTER[a.id];
+    if (!cur) {
+      AVATAR_ROSTER[a.id] = {
+        id: a.id,
+        name: a.label || a.id,
+        role: a.role || (a.origin === "custom" ? "自定义 Agent" : "AI 助手"),
+        accent: a.color || "#7cc4fa",
+        avatar: a.avatar || "",
+        pos: a.pos || "50% 10%",
+        zoom: a.zoom || 1.26,
+        cli_dispatch: !!a.cli_dispatch,
+        // 自定义 Agent 没有专属台词时，用中性文案，避免套用其它角色的口吻
+        bubbles: a.bubbles || {
+          working: (a.label || a.id) + " 正在处理任务…",
+          waiting: "等待你的下一步指示",
+          review: "任务已完成，请验收",
+          stuck: "检测到阻塞，正在排查",
+          error: "出现异常，需介入处理",
+          idle: "待命中 · 可随时派单"
+        }
+      };
+    } else if (a.origin === "custom" && !a.avatar) {
+      // 自定义 Agent 未提供立绘时清空，避免显示成别人的图
+      AVATAR_ROSTER[a.id].avatar = "";
+    }
+  });
+  if (order.length) STUDIO_ORDER = order;
+  try { VoiceAgents.registerClients(voiceIds); } catch (_) {}
+}
+
+/* 拉取 Agent 目录（失败静默，保留内置 6 个） */
+async function loadAgentCatalog() {
+  try {
+    const cat = await getJSON("/api/agents/catalog");
+    CATALOG_SNAP = cat;
+    applyAgentCatalog(cat);
+    orbitDirty = true;
+    dropHTMLCache("agList");
+    if (lastAgentsSnap) renderAgents(lastAgentsSnap, { observe: false });
+  } catch (_) {}
+}
+let CATALOG_SNAP = null;
 let studioView = localStorage.getItem("dd_studio_view") !== "0";
 let showEnded = false;
 let lastAgentsSnap = null;
@@ -2354,7 +3134,9 @@ function renderStudioHtml(allAgents) {
 
     return `<div class="scard ${stCls}" data-studio-cid="${esc(cid)}" style="--c-brand:${ch.accent || b.color};${avatarStyleOf(cid)}" title="${esc(ch.name + " · " + ch.role + " — " + bubbleTxt)}">
       <div class="scard-art">
-        <img src="${esc(avatarUrlOf(cid))}" alt="${esc(ch.name)}">
+        ${avatarUrlOf(cid)
+          ? `<img src="${esc(avatarUrlOf(cid))}" alt="${esc(ch.name)}">`
+          : `<span class="scard-art-fallback">${esc((ch.name || "?").slice(0, 1).toUpperCase())}</span>`}
         <div class="scard-art-glow"></div>
         ${miniIco}
       </div>
@@ -2393,24 +3175,27 @@ function renderAgents(a, opts) {
   const c = a.counts || {};
   const nw = c.working || 0, nrev = c.review || 0, nwt = c.waiting || 0;
   const nst = c.stuck || 0, nerr = (c.error || 0) + (c.lost || 0), nidle = c.idle || 0;
-  $("nWorking").textContent = nw;
-  $("nReview").textContent = nrev;
+  setText("nWorking", nw);
+  setText("nReview", nrev);
   $("pillReview").style.display = nrev > 0 ? "" : "none";
-  $("nWaiting").textContent = nwt;
+  setText("nWaiting", nwt);
   $("pillWait").style.display = nwt > 0 ? "" : "none";
-  $("nStuck").textContent = nst;
+  setText("nStuck", nst);
   $("pillStuck").style.display = nst > 0 ? "" : "none";
-  $("nErr").textContent = nerr;
+  setText("nErr", nerr);
   $("pillErr").style.display = nerr > 0 ? "" : "none";
-  $("nIdle").textContent = nidle;
+  setText("nIdle", nidle);
 
+  // 角色墙 / 会话列表都有头像呼吸、进度扫光等动画，
+  // 内容没变时整段重写会让这些动画每秒从头播放一遍（最刺眼的浪费）。
   if (studioView) {
-    $("agList").innerHTML = renderStudioHtml(a.agents);
+    setHTML("agList", renderStudioHtml(a.agents));
   } else {
     const list = showEnded ? a.agents : a.agents.filter((g) => g.status !== "ended");
-    $("agList").innerHTML = renderSessionRowsHtml(list);
+    setHTML("agList", renderSessionRowsHtml(list));
   }
-  if (lastAgentsSnap) renderOrbit();
+  // 星轨只在真的需要时标脏，交给 5s 定时器统一重绘
+  orbitDirty = true;
 }
 
 /* ---------- MCP 星轨链接拓扑 + 实时消息流 ---------- */
@@ -2925,7 +3710,8 @@ function renderOrbit(force = false) {
 
   const svg = $("orbitSvg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  svg.innerHTML = `<defs>${defs}</defs>${starsHtml}${ringsHtml}${tethersHtml}${memRoutesHtml}${activeRoutesHtml}${hubHtml}`;
+  // 星轨整段 SVG 每秒级重建会反复触发滤镜/渐变重算，改为内容不变就不写
+  setHTML(svg, `<defs>${defs}</defs>${starsHtml}${ringsHtml}${tethersHtml}${memRoutesHtml}${activeRoutesHtml}${hubHtml}`);
 
   // 渲染 HTML 节点徽章层
   const tierTxt = (n) => {
@@ -2937,7 +3723,7 @@ function renderOrbit(force = false) {
     return "未接入";
   };
 
-  $("orbitNodes").innerHTML = placedNodes.map((n) => {
+  setHTML("orbitNodes", placedNodes.map((n) => {
     const b = brandOf(n.id);
     const ico = b.icon
       ? `<img src="${esc(apiUrl("/icons/" + b.icon))}" alt="${esc(n.label)}"${b.tone ? ` class="${b.tone}"` : ""}>`
@@ -2961,7 +3747,7 @@ function renderOrbit(force = false) {
       <div class="onode-orb">${ico}<i class="onode-dot"></i>${badge}</div>
       <div class="onode-meta"><span class="onode-name">${esc(n.label)}</span><span class="onode-st">${tierTxt(n)}</span></div>
     </div>`;
-  }).join("");
+  }).join(""));
 
   // 顶部浮动实时互通横幅
   const banner = $("orbitBanner");
@@ -3196,6 +3982,7 @@ const VoiceAgents = (() => {
   const MODES = ["off", "coop", "always"];
   const LANGS = ["zh", "ja"];
   const LANG_LABEL = { zh: "中", ja: "日" };
+  // 参与语音协作的客户端：catalog 到达后会追加自定义 Agent（见 applyAgentCatalog）
   const COOP_CLIENTS = ["antigravity", "claude", "codex", "deepseek", "codebuddy", "doubao"];
   const CLIENT_LABEL = {
     antigravity: "Antigravity", claude: "Claude", codex: "Codex",
@@ -3330,6 +4117,22 @@ const VoiceAgents = (() => {
     const order = [pref];
     for (const l of LANGS) if (!order.includes(l)) order.push(l);
     if (!order.includes("*")) order.push("*");
+
+    // 优先使用设置中心指定的「首选音」（sounds/prefs.json）。
+    // 首选存在且文件仍在目录里 → 固定播这一个，不再随机轮播。
+    const prefs = catalog.prefs && catalog.prefs[client];
+    if (prefs) {
+      for (const l of order) {
+        const want = prefs[l] && prefs[l][action];
+        if (!want) continue;
+        const bucket = c[l];
+        const list = bucket && bucket[action];
+        if (!list || !list.length) continue;
+        const hit = list.find((u) => String(u).split("/").pop() === want);
+        if (hit) return [hit];
+      }
+    }
+
     for (const l of order) {
       const bucket = c[l];
       const list = bucket && bucket[action];
@@ -3726,9 +4529,29 @@ const VoiceAgents = (() => {
     }
   }
 
+  /* ---- 动态客户端注册：catalog 里新接入的 Agent 自动纳入语音协作 ---- */
+  function registerClients(ids) {
+    if (!Array.isArray(ids) || !ids.length) return;
+    let changed = false;
+    ids.forEach((raw) => {
+      const c = norm(raw);
+      if (!c) return;
+      if (!COOP_CLIENTS.includes(c)) { COOP_CLIENTS.push(c); changed = true; }
+      if (!langMap[c]) { langMap[c] = LANGS.includes(localStorage.getItem(LS_LANG)) ? localStorage.getItem(LS_LANG) : "zh"; changed = true; }
+      // 补上显示名，避免弹层里显示成裸 id
+      if (!CLIENT_LABEL[c]) CLIENT_LABEL[c] = c;
+      if (!CLIENT_SHORT[c]) CLIENT_SHORT[c] = c.length > 6 ? c.slice(0, 6) : c;
+    });
+    if (changed) {
+      saveLangMap();
+      renderLangGrid();
+      updateHint();
+    }
+  }
+
   return {
     observe, observeMessages, loadCatalog, syncUI, setMode, setVolume, test, unlock,
-    setLang, setAllLangs, langOf,
+    setLang, setAllLangs, langOf, registerClients,
     get mode() { return mode; },
     get coop() { return coop; },
     get langMap() { return Object.assign({}, langMap); },
@@ -3897,6 +4720,16 @@ function bindEvents() {
   $("btnMcp").addEventListener("click", openMcp);
   $("btnMcpInline").addEventListener("click", openMcp);
 
+  // 设置中心 + 模块布局编辑
+  $("btnSettings").addEventListener("click", () => {
+    if (IN_HOST) postHost({ type: "open_settings" });
+    else window.open(apiUrl("/settings.html"), "_blank");
+  });
+  $("btnLayoutEdit").addEventListener("click", () => {
+    if (layoutEditMode) exitLayoutEdit();
+    else enterLayoutEdit();
+  });
+
   // 星轨节点点击 + 快捷派单弹层 + 消息流悬停回放轨迹
   let dpClient = "codex";
   function selectDispatchClient(cid) {
@@ -4043,6 +4876,7 @@ function bindEvents() {
   window.__applyAutoStart = applyAutoStart;
 
   $("btnLock").addEventListener("click", () => postHost({ type: "toggle_lock" }));
+  bindLayoutBar();
   $("btnOpenDash").addEventListener("click", () => {
     const full = (API || location.origin) + "/";
     if (IN_HOST) postHost({ type: "open_url", url: full });
@@ -4299,6 +5133,27 @@ async function connectLive() {
     try { renderHw(JSON.parse(e.data), true); } catch (_) {}
   });
   es.addEventListener("agents", (e) => { try { renderAgents(JSON.parse(e.data)); } catch (_) {} });
+  es.addEventListener("ui", async (e) => {
+    // 布局/角色/语音/性能档变更：重拉 UI 状态并应用
+    let kind = "";
+    try { kind = (JSON.parse(e.data) || {}).kind || ""; } catch (_) {}
+    try {
+      const st = await getJSON("/api/ui/state");
+      if (st && st.layouts) {
+        UI_STATE.layouts = st.layouts;
+        UI_STATE.version = st.version || 0;
+        UI_STATE.revision = st.revision || 0;
+        if (st.perf) { UI_STATE.perf = Object.assign(UI_STATE.perf, st.perf); applyPerfProfile(UI_STATE.perf.profile); }
+        applyLayout();
+        if (layoutEditMode) { buildModTools(); renderHiddenChips(); }
+      }
+    } catch (_) {}
+    if (kind === "avatars" || kind === "agents") {
+      loadAvatarManifest();
+      loadAgentCatalog();
+    }
+    if (kind === "sounds") { VoiceAgents.loadCatalog(true); }
+  });
   es.addEventListener("messages", (e) => {
     try { renderMessages(JSON.parse(e.data)); } catch (_) {}
     refreshMsgSessions();
@@ -4337,10 +5192,17 @@ function boot() {
     const vp = detectViewportBucket();
     const isShort = window.innerHeight <= 1120 ? "1" : "0";
     const root = document.documentElement;
+    const prevMode = activeLayoutMode;
     const changed = root.getAttribute("data-layout") !== layout || root.getAttribute("data-vp") !== vp || root.getAttribute("data-short") !== isShort;
     root.setAttribute("data-layout", layout);
     root.setAttribute("data-vp", vp);
     root.setAttribute("data-short", isShort);
+    activeLayoutMode = layout;
+    // 竖屏/横屏各有独立布局，切换时重新应用
+    if (prevMode !== layout) {
+      applyLayout();
+      if (layoutEditMode && layout !== "portrait") exitLayoutEdit();
+    }
     const btn = $("btnLayout");
     if (btn) {
       btn.textContent = layout === "landscape" ? "▯ 竖屏" : "▭ 横屏";
@@ -4348,7 +5210,8 @@ function boot() {
     }
     document.title = layout === "landscape" ? "桌面仪表 · 横屏 AI 中控墙" : "桌面仪表 · 24寸竖屏 AI 中控墙";
     if (redrawOrbit || changed) {
-      requestAnimationFrame(() => renderOrbit(true));
+      orbitDirty = true;
+      requestAnimationFrame(() => { orbitDirty = false; renderOrbit(true); });
     }
   }
 
@@ -4385,12 +5248,15 @@ function boot() {
   if (qs.get("locked") === "1") applyLocked(true);
 
   tickClock();
-  setInterval(tickClock, 1000);
-  setInterval(refreshClipboard, 3000);
-  setInterval(refreshWeather, 180000);
-  setInterval(refreshMcpStatus, 15000);
-  setInterval(refreshMsgSessions, 8000);
-  setInterval(() => renderOrbit(), 5000);
+  // 所有周期任务统一走 every()：页面不可见时自动跳过执行，
+  // 这是把 GPUs/renderer 从 66% 压下来的关键之一。
+  every(tickClock, 1000);
+  every(refreshClipboard, 3000);
+  every(refreshWeather, 180000);
+  every(refreshMcpStatus, 15000);
+  every(refreshMsgSessions, 8000);
+  // 星轨不再无条件 5s 重绘：仅数据变化或可见时才动
+  every(() => { if (orbitDirty) { orbitDirty = false; renderOrbit(); } }, 5000);
 
   bindEvents();
   if (qs.get("autostart") === "1" && window.__applyAutoStart) window.__applyAutoStart(true);
@@ -4398,8 +5264,14 @@ function boot() {
   // 语音包清单尽早加载：避免早期事件因清单未就绪而被静默丢弃
   VoiceAgents.syncUI();
   VoiceAgents.loadCatalog(true);
-  requestAnimationFrame(() => renderOrbit(true));
-  connectLive();
+  // 布局要先于首帧渲染：拉 /api/ui/state → 应用模块尺寸与顺序 → 再画星轨
+  loadUiState().then(() => {
+    // Agent 目录（含自定义 Agent）优先于首帧，避免先画 6 个内置再跳变
+    return loadAgentCatalog();
+  }).then(() => {
+    requestAnimationFrame(() => renderOrbit(true));
+    connectLive();
+  });
 }
 boot();
 </script>
