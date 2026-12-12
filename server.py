@@ -5215,7 +5215,8 @@ def apply_agent_defs(payload):
 # ============================================================
 
 AVATAR_BUBBLE_KEYS = ("working", "waiting", "review", "stuck", "error", "idle")
-_AVATAR_EDITABLE = ("name", "role", "accent", "pos", "zoom", "cli_dispatch", "bubbles")
+_AVATAR_EDITABLE = ("name", "role", "accent", "pos", "zoom", "cli_dispatch",
+                    "is_primary", "bubbles")
 
 
 def _is_custom_agent_id(aid):
@@ -5286,6 +5287,14 @@ def apply_avatar_manifest(payload):
         char["zoom"] = round(z, 2)
     if "cli_dispatch" in fields:
         char["cli_dispatch"] = bool(fields.get("cli_dispatch"))
+    if "is_primary" in fields:
+        # 主控全局唯一：设为 True 时把其他角色的标记清掉，避免出现两个"主控"
+        primary = bool(fields.get("is_primary"))
+        char["is_primary"] = primary
+        if primary:
+            for other_id, other in chars.items():
+                if other_id != aid and isinstance(other, dict) and other.get("is_primary"):
+                    other["is_primary"] = False
     if "bubbles" in fields:
         bub = fields.get("bubbles")
         if not isinstance(bub, dict):

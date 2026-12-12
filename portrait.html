@@ -597,6 +597,12 @@ html[data-theme="frost"] .app-ico img.inv-light{filter:invert(1)}
   font-size:10px;font-weight:650;padding:1px 6px;border-radius:99px;flex:none;
   background:var(--sub2);color:var(--dim);
 }
+/* 主控徽标：与状态标签并列，不占用右下角派单按钮的位置 */
+.scard-primary{
+  font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;flex:none;
+  color:var(--blue);background:rgba(92,184,255,.16);
+  border:1px solid rgba(92,184,255,.34);white-space:nowrap;
+}
 .scard.st-working .scard-st{background:rgba(76,211,173,.18);color:var(--ok)}
 .scard.st-review .scard-st{background:rgba(76,211,173,.26);color:var(--ok)}
 .scard.st-waiting .scard-st,.scard.st-stuck .scard-st{background:rgba(242,166,68,.20);color:var(--warn)}
@@ -3128,9 +3134,18 @@ function renderStudioHtml(allAgents) {
     const miniIco = b.icon
       ? `<span class="scard-mini-ico"><img src="${esc(apiUrl("/icons/" + b.icon))}" alt=""${b.tone ? ` class="${b.tone}"` : ""}></span>`
       : "";
+    // 主控标记：由 manifest 的 is_primary 决定，可自定义。
+    // 老 manifest 没有这个字段时，退回"antigravity 是主控"的历史行为。
+    const isPrimary = (ch.is_primary === true) ||
+      (ch.is_primary === undefined && cid === "antigravity");
     const actBtn = ch.cli_dispatch
       ? `<button class="scard-act" data-dispatch="${esc(cid)}" title="通过 CLI 唤醒 ${esc(ch.name)} 执行任务">⚡ 派单</button>`
-      : (cid === "antigravity" ? `<span class="scard-meta" style="color:var(--blue)">★ 主控</span>` : "");
+      : "";
+    // 主控徽标独立于派单按钮：能派单的角色同样可能是主控，
+    // 二者不是二选一，所以放到 .scard-top 的状态标签旁而不是替换 actBtn。
+    const primTag = isPrimary
+      ? `<span class="scard-primary" title="主控（可在设置 → Agent 与角色里更改）">★ 主控</span>`
+      : "";
 
     return `<div class="scard ${stCls}" data-studio-cid="${esc(cid)}" style="--c-brand:${ch.accent || b.color};${avatarStyleOf(cid)}" title="${esc(ch.name + " · " + ch.role + " — " + bubbleTxt)}">
       <div class="scard-art">
@@ -3144,6 +3159,7 @@ function renderStudioHtml(allAgents) {
         <div class="scard-top">
           <span class="scard-name">${esc(ch.name)}</span>
           <span class="scard-role">${esc(ch.role)}</span>
+          ${primTag}
           <span class="scard-st">${esc(stLabel)}</span>
         </div>
         <div class="scard-bubble">${esc(bubbleTxt)}</div>

@@ -210,6 +210,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
   border:1px solid var(--line);border-radius:999px;padding:3px 9px}
 .ag-show:hover{border-color:var(--border-top);color:var(--text)}
 .ag-show input{margin:0;cursor:pointer}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;
+  user-select:none;color:var(--text)}
+.chk input{margin:0;cursor:pointer}
 .av-thumb{flex:none;border-radius:7px;object-fit:cover;border:1px solid var(--line);
   background:var(--panel);display:inline-block;vertical-align:middle;margin-right:7px}
 .av-thumb.empty{display:inline-flex;align-items:center;justify-content:center;
@@ -1150,6 +1153,8 @@ function htmlAgents() {
       '<span class="badge">' + (a.session_count || 0) + ' 会话</span>',
       a.voice_ready ? '<span class="badge det">有语音</span>' : '',
       a.cli_dispatch ? '<span class="badge">CLI 派单</span>' : '',
+      ((ch.is_primary === true) || (ch.is_primary === undefined && a.id === "antigravity"))
+        ? '<span class="badge det" style="color:var(--blue);border-color:rgba(92,184,255,.4)">★ 主控</span>' : '',
     ].join("");
     const shown = a.visible === true;
     return '<div class="ag-row' + (shown ? '' : ' off') + '" data-id="' + esc(a.id) + '">' +
@@ -1226,6 +1231,9 @@ function agentEditorHtml(a, ch) {
   const zoom = clampNum(ch.zoom == null ? 1.25 : ch.zoom, 0.5, 3.0);
   const accent = /^#[0-9a-fA-F]{6}$/.test(ch.accent || "") ? ch.accent : (a.color || "#5cb8ff");
   const bubbles = ch.bubbles || {};
+  // 老 manifest 没有 is_primary 时，antigravity 仍按主控显示（保持历史行为）
+  const isPrimary = (ch.is_primary === true) ||
+    (ch.is_primary === undefined && a.id === "antigravity");
   return '' +
   '<div class="fld"><div class="fld-label">name<small>角色显示名</small></div>' +
     '<div class="fld-ctl"><input type="text" data-role="name" value="' + esc(ch.name || a.label || a.id) +
@@ -1254,6 +1262,13 @@ function agentEditorHtml(a, ch) {
     '<div class="bub-grid">' + BUBBLE_KEYS.map((b) =>
       '<div class="bub-item"><label>' + esc(b.label) + '</label>' +
       '<input type="text" data-bub="' + b.k + '" value="' + esc(bubbles[b.k] || "") + '"></div>').join("") +
+    '</div></div>' +
+  '<div class="fld"><div class="fld-label">主控<small>全局唯一</small></div>' +
+    '<div class="fld-ctl">' +
+      '<label class="chk"><input type="checkbox" data-role="isPrimary"' +
+        (isPrimary ? " checked" : "") + '>在中控墙卡片上显示 ★ 主控</label>' +
+      '<span class="hint">主控只是一个身份标记，不影响派单；' +
+      '勾选后其他角色的主控标记会自动取消</span>' +
     '</div></div>' +
   '<div style="margin-top:9px"><button class="btn primary" data-act="saveRole" type="button">保存角色设置</button>' +
     '<span class="hint" style="margin-left:8px">写入 avatars/manifest.json</span></div>';
@@ -1349,6 +1364,8 @@ function bindAgents() {
         const el = ed.querySelector('[data-bub="' + bk.k + '"]');
         if (el) bubbles[bk.k] = el.value;
       });
+      const primEl = g("isPrimary");
+      const isPrimary = !!(primEl && primEl.checked);
       b.disabled = true;
       const r = await save("/api/avatars/manifest", {
         id: id,
@@ -1358,12 +1375,13 @@ function bindAgents() {
           accent: accent,
           pos: posx + "% " + posy + "%",
           zoom: Math.round(zoom * 100) / 100,
+          is_primary: isPrimary,
           bubbles: bubbles,
         },
       });
       b.disabled = false;
       if (r.ok) {
-        toast("角色设置已保存", false);
+        toast(isPrimary ? "已设为主控：" + id + "（其他角色的主控标记已取消）" : "角色设置已保存", false);
         await reloadManifest();
         paintSec("agents");
       }
