@@ -102,7 +102,8 @@ jobs:
           Write-Host ("文件数: {0}，合计 {1:N1} MB" -f $files.Count, (($files | Measure-Object Length -Sum).Sum / 1MB))
 
           foreach ($need in 'widget-host.exe', 'server.exe', 'WebView2Loader.dll',
-                            'widget.html', 'dashboard.html', 'config.json') {
+                            'widget.html', 'dashboard.html', 'portrait.html',
+                            'mcp.html', 'settings.html', 'config.json') {
             if (-not (Test-Path (Join-Path $found $need))) { throw "解压结果缺少 $need" }
           }
 

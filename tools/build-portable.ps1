@@ -1,4 +1,4 @@
-﻿# 桌面仪表 · 便携版单文件打包脚本
+# 桌面仪表 · 便携版单文件打包脚本
 # ============================================================================
 # 产出 dist/DesktopHUD-Portable.exe：一个 EXE 双击即用，内含 Python 运行时、
 # 采集服务、WebView2 宿主、前端页面、图标与语音包。目标机无需安装 Python。
@@ -160,7 +160,7 @@ Copy-Item (Join-Path $ServerDir '*') $StageDir -Recurse -Force
 # 2) 宿主 + 前端 + 资源
 $payloadFiles = @(
     'widget-host.exe', 'WebView2Loader.dll', 'widget-host.manifest',
-    'widget.html', 'dashboard.html', 'portrait.html', 'mcp.html',
+    'widget.html', 'dashboard.html', 'portrait.html', 'mcp.html', 'settings.html',
     'config.json', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md',
     'start.bat', 'stop.bat'
 )
