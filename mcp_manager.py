@@ -38,6 +38,11 @@ def _appdata():
     return Path(v) if v else (_home() / "AppData" / "Roaming")
 
 
+def _localappdata():
+    v = os.environ.get("LOCALAPPDATA", "").strip()
+    return Path(v) if v else (_home() / "AppData" / "Local")
+
+
 def _expand_dsh_home():
     raw = os.environ.get("DSH_HOME", "").strip()
     if not raw:
@@ -104,6 +109,13 @@ def _find_cli(name):
             bundled = _find_codex_bundled_exe()
             if bundled:
                 return bundled
+        if name == "doubao":
+            env_bin = os.environ.get("DOUBAO_EXE", "").strip().strip('"')
+            if env_bin and Path(env_bin).is_file():
+                return env_bin
+            native = _localappdata() / "doubao_cli" / "app" / "current" / "doubao.exe"
+            if native.is_file():
+                return str(native)
     return None
 
 
@@ -221,6 +233,16 @@ class McpManager:
                 "config_path": codebuddy_dir / ".mcp.json",
                 "detect_dirs": [codebuddy_dir],
                 "notes": "优先调用 codebuddy mcp add/remove（user 作用域），写入 ~/.codebuddy/.mcp.json。",
+            },
+            {
+                "id": "doubao",
+                "name": "豆包 CLI (ACP)",
+                "tier": "primary",
+                "kind": "doubao_acp",
+                "cli": "doubao",
+                "config_path": self.base_dir / "config.json",
+                "detect_dirs": [_localappdata() / "doubao_cli"],
+                "notes": "通过 doubao acp serve 动态注入 desktop-dashboard MCP 实现全双工互通；交互 TUI 也可在 /mcp 手动添加下方桥接命令。",
             },
             {
                 "id": "cursor",
@@ -360,6 +382,15 @@ class McpManager:
         if kind == "dsh_patch_yml":
             txt = _read_text(cfg) or ""
             return (DSH_START in txt) or (f"serverName: {SERVER_NAME}" in txt)
+        if kind == "doubao_acp":
+            if not self._is_available(spec):
+                return False
+            try:
+                data = _read_json(cfg)
+                tr = str(((data.get("messaging") or {}).get("cli_runner") or {}).get("doubao_transport") or "acp").strip().lower()
+                return tr != "cli"
+            except Exception:
+                return True
         return False
 
     # ---------- 各类配置文件安全写入/移除 ----------
@@ -384,6 +415,29 @@ class McpManager:
                 _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
                 return f"已从 {path} 移除 {SERVER_NAME}"
             return f"{path} 中未找到 {SERVER_NAME}，无需移除"
+
+    def _edit_doubao_acp(self, path, install):
+        data = _read_json(path)
+        msg_cfg = data.get("messaging")
+        if not isinstance(msg_cfg, dict):
+            msg_cfg = {}
+            data["messaging"] = msg_cfg
+        runner = msg_cfg.get("cli_runner")
+        if not isinstance(runner, dict):
+            runner = {}
+            msg_cfg["cli_runner"] = runner
+        clients = msg_cfg.get("clients")
+        if not isinstance(clients, dict):
+            clients = {}
+            msg_cfg["clients"] = clients
+        if install:
+            runner["doubao_transport"] = "acp"
+            clients["doubao"] = {"enabled": True}
+            _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            return "已开启豆包 CLI ACP 自动注入 MCP（dispatch_task 唤醒时自动挂载 desktop-dashboard）"
+        runner["doubao_transport"] = "cli"
+        _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        return "已关闭豆包 CLI ACP 自动注入 MCP（降级为纯 -p 命令行派单）"
 
     def _edit_dsh_patch(self, path, install):
         txt = _read_text(path) or ""
@@ -503,6 +557,10 @@ class McpManager:
                 msg = self._edit_dsh_patch(cfg, True)
                 return {"ok": True, "client": client_id, "message": msg}
 
+            if kind == "doubao_acp":
+                msg = self._edit_doubao_acp(cfg, True)
+                return {"ok": True, "client": client_id, "message": msg}
+
             if kind == "opencode_json":
                 msg = self._edit_mcp_json(cfg, "mcp", client_id, True, opencode=True)
                 return {"ok": True, "client": client_id, "message": msg}
@@ -543,6 +601,10 @@ class McpManager:
 
             if kind == "dsh_patch_yml":
                 msg = self._edit_dsh_patch(cfg, False)
+                return {"ok": True, "client": client_id, "message": msg}
+
+            if kind == "doubao_acp":
+                msg = self._edit_doubao_acp(cfg, False)
                 return {"ok": True, "client": client_id, "message": msg}
 
             if kind == "opencode_json":

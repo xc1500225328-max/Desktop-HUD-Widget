@@ -142,7 +142,7 @@ details.manual summary{cursor:pointer;font-size:12px;color:var(--dim);display:fl
 
   <div class="toolbar">
     <button class="fbtn active" data-filter="detected" type="button">本机已检测</button>
-    <button class="fbtn" data-filter="all" type="button">全部客户端 (13)</button>
+    <button class="fbtn" data-filter="all" id="btnFilterAll" type="button">全部客户端</button>
     <button class="fbtn" data-filter="installed" type="button">已接入</button>
     <span class="tb-count" id="statTxt">检测中…</span>
   </div>
@@ -220,6 +220,7 @@ const BRAND_ICON = {
   "trae-cn":   { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
   workbuddy:   { color: "#f472b6", icon: "workbuddy.png" },
   codebuddy:   { color: "#60a5fa", icon: "codebuddy.png" },
+  doubao:      { color: "#45c7d4", icon: "doubao.png" },
   zcode:       { color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
   qoder:       { color: "#38bdf8", icon: "qoder-dark.png" },
   kimi:        { color: "#60a5fa", icon: "kimi.png" },
@@ -241,6 +242,7 @@ function renderList() {
   const installedCount = all.filter((c) => c.installed).length;
   const detectedCount = all.filter((c) => c.available).length;
   $("statTxt").textContent = `已检测 ${detectedCount} · 已接入 ${installedCount}`;
+  if ($("btnFilterAll")) $("btnFilterAll").textContent = `全部客户端 (${all.length})`;
 
   let rows = all;
   if (FILTER === "detected") rows = all.filter((c) => c.available || c.tier === "primary");

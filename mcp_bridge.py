@@ -79,6 +79,9 @@ class BridgeState:
             cb_sid = meta.get("codebuddy.session_id") or meta.get("codebuddySessionId")
             if cb_sid:
                 return f"codebuddy:{cb_sid}", "codebuddy"
+            db_sid = meta.get("doubao.session_id") or meta.get("doubaoSessionId")
+            if db_sid:
+                return f"doubao:{db_sid}", "doubao"
             generic_sid = meta.get("sessionId") or meta.get("session_id")
             if generic_sid:
                 client = str(meta.get("client") or self.registered_client or "custom").lower()
@@ -95,6 +98,7 @@ class BridgeState:
         env_pairs = (
             ("CLAUDE_CODE_SESSION_ID", "claude"),
             ("CODEBUDDY_SESSION_ID", "codebuddy"),
+            ("DOUBAO_SESSION_ID", "doubao"),
             ("DSH_SESSION_ID", "deepseek"),
             ("CODEX_THREAD_ID", "codex"),
             ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
@@ -245,17 +249,17 @@ TOOLS = [
     {
         "name": "dispatch_task",
         "description": (
-            "通过本机 CLI 自动唤醒并派发任务给 Codex / Claude Code / CodeBuddy / DeepSeek Harness（DSH），"
-            "自动透传会话 ID、记录星轨与实时消息流，并在执行完毕后回传结果。"
-            "支持 wait_sec（0~60 秒）同步等待结果，超时未完成则转为异步回信到收件箱。"
+            "通过本机 CLI 自动唤醒并派发任务给 Codex / Claude Code / CodeBuddy / DeepSeek Harness（DSH）/ 豆包 CLI，"
+            "自动透传会话 ID、记录星轨与实时消息流（豆包 CLI 默认走 ACP 模式自动注入 desktop-dashboard MCP 实现全双工互通），"
+            "并在执行完毕后回传结果。支持 wait_sec（0~60 秒）同步等待结果，超时未完成则转为异步回信到收件箱。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "client": {
                     "type": "string",
-                    "enum": ["codex", "claude", "codebuddy", "deepseek"],
-                    "description": "目标 CLI 客户端：codex / claude / codebuddy / deepseek。",
+                    "enum": ["codex", "claude", "codebuddy", "deepseek", "doubao"],
+                    "description": "目标 CLI 客户端：codex / claude / codebuddy / deepseek / doubao。",
                 },
                 "text": {
                     "type": "string",
@@ -272,7 +276,7 @@ TOOLS = [
                 "effort": {
                     "type": "string",
                     "enum": ["low", "medium", "high"],
-                    "description": "可选：Codex 推理档位，默认 low。",
+                    "description": "可选：Codex / 豆包 推理档位，Codex 默认 low，豆包默认 medium。",
                 },
                 "wait_sec": {
                     "type": "number",
@@ -303,14 +307,32 @@ TOOLS = [
 ]
 
 
-def handle_tool_call(state, params):
-    name = params.get("name")
-    args = params.get("arguments") or {}
-    if not isinstance(args, dict):
-        args = {}
+PIGGYBACK_TOOLS = {
+    "register_session",
+    "list_sessions",
+    "send_message",
+    "list_sent_messages",
+    "dispatch_task",
+}
 
-    caller_id, caller_client = state.detect_caller(params)
 
+def _attach_pending_inbox(state, caller_id, res):
+    """在非 check_inbox 工具成功返回时顺带领取当前会话待领消息，避免回信长期卡在 queued。"""
+    if not caller_id or res.get("isError") or not isinstance(res.get("data"), dict):
+        return
+    try:
+        qs = urllib.parse.urlencode({"recipient": caller_id})
+        code, inbox = state.http_json("GET", "/api/msg/inbox?" + qs, timeout=2.0)
+        if code == 200 and isinstance(inbox, dict) and inbox.get("count", 0) > 0:
+            res["data"]["_inbox_delivered"] = inbox.get("messages") or []
+            res["data"]["_inbox_notice"] = (
+                f"已顺带自动签收 {inbox['count']} 条发给当前会话的跨 Agent 消息，请查看 _inbox_delivered。"
+            )
+    except Exception:
+        pass
+
+
+def _dispatch_tool(state, name, args, caller_id, caller_client):
     if name == "register_session":
         client = str(args.get("client") or "custom").strip().lower()
         sid = str(args.get("session_id") or "").strip()
@@ -402,6 +424,20 @@ def handle_tool_call(state, params):
         return {"isError": code != 200, "data": data}
 
     return {"isError": True, "data": {"error": f"未知工具：{name}"}}
+
+
+def handle_tool_call(state, params):
+    name = params.get("name")
+    args = params.get("arguments") or {}
+    if not isinstance(args, dict):
+        args = {}
+
+    caller_id, caller_client = state.detect_caller(params)
+    res = _dispatch_tool(state, name, args, caller_id, caller_client)
+    if name in PIGGYBACK_TOOLS:
+        effective_caller = caller_id or state.registered_id
+        _attach_pending_inbox(state, effective_caller, res)
+    return res
 
 
 def write_rpc(obj):

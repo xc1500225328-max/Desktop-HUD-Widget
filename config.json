@@ -42,6 +42,7 @@
       "antigravity": { "enabled": true },
       "codex": { "enabled": true },
       "deepseek": { "enabled": true },
+      "doubao": { "enabled": true },
       "custom": { "enabled": true }
     }
   },

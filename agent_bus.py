@@ -110,14 +110,14 @@ CLIENT_SPECS = {
         "id": "doubao",
         "label": "豆包",
         "short": "豆包",
-        "tier": "observed",
+        "tier": "primary",
         "discover": True,
         "inbox": True,
-        "active_delivery": "none",
+        "active_delivery": "cli_runner",
         "steer": False,
-        "start_session": "none",
-        "env_hints": [],
-        "notes": "支持只读会话监控；桌面端无外部输入接口，可作为收件箱备忘或手动复制转发。",
+        "start_session": "cli_bg",
+        "env_hints": ["DOUBAO_EXE", "DOUBAO_SESSION_ID"],
+        "notes": "支持桌面端只读监控、豆包 CLI ACP 自动注入 MCP 双向互通与后台自动唤醒派单。",
     },
     "custom": {
         "id": "custom",
@@ -249,21 +249,53 @@ DEFAULT_MESSAGING_CONFIG = {
         "codex_network": True,
         "claude_permission_mode": "dontAsk",
         "codebuddy_permission_mode": "dontAsk",
+        "doubao_transport": "acp",
+        "doubao_permission_mode": "bypass_permissions",
+        "doubao_effort": "medium",
+        "doubao_model": "",
     },
 }
 
 
+def _resolve_python_exe():
+    """MCP stdio 桥接必须使用带标准输入/输出通道的 python.exe，避免 pythonw.exe 无管道。"""
+    import sys
+    exe = Path(sys.executable)
+    if os.name == "nt" and exe.name.lower() == "pythonw.exe":
+        cand = exe.with_name("python.exe")
+        if cand.exists():
+            return str(cand)
+    return str(exe)
+
+
 def _find_cli_exe(client_id):
-    """查找受支持的 CLI 可执行文件路径（支持 PATH、%APPDATA%\\npm 与 Codex Desktop 内置 exe）。"""
+    """查找受支持的 CLI 可执行文件路径（支持 PATH、%APPDATA%\\npm、Doubao CLI 与 Codex Desktop 内置 exe）。"""
     bin_map = {
         "codex": "codex",
         "claude": "claude",
         "codebuddy": "codebuddy",
         "deepseek": "dsh",
+        "doubao": "doubao",
     }
     name = bin_map.get(client_id)
     if not name:
         return None
+    if client_id == "doubao":
+        env_bin = os.environ.get("DOUBAO_EXE", "").strip().strip('"')
+        if env_bin and Path(env_bin).is_file():
+            return env_bin
+        if os.name == "nt":
+            home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+            local_app = os.environ.get("LOCALAPPDATA", "").strip()
+            local_root = Path(local_app) if local_app else (home / "AppData" / "Local")
+            native_exe = local_root / "doubao_cli" / "app" / "current" / "doubao.exe"
+            if native_exe.is_file():
+                return str(native_exe)
+    if client_id == "codex":
+        for env_key in ("OAR_CODEX_BIN", "CODEX_CLI_PATH"):
+            env_bin = os.environ.get(env_key, "").strip().strip('"')
+            if env_bin and Path(env_bin).is_file():
+                return env_bin
     found = shutil.which(name)
     if found:
         return found
@@ -278,27 +310,31 @@ def _find_cli_exe(client_id):
         if client_id == "codex":
             local_app = os.environ.get("LOCALAPPDATA", "").strip()
             local_root = Path(local_app) if local_app else (home / "AppData" / "Local")
-            direct_cand = local_root / "OpenAI" / "Codex" / "bin" / "codex.exe"
-            if direct_cand.exists():
-                return str(direct_cand)
+            candidates = []
+            try:
+                bin_dir = local_root / "OpenAI" / "Codex" / "bin"
+                if bin_dir.is_dir():
+                    for cand in bin_dir.glob("*/codex.exe"):
+                        if cand.is_file():
+                            candidates.append(cand)
+                    direct_cand = bin_dir / "codex.exe"
+                    if direct_cand.is_file():
+                        candidates.append(direct_cand)
+            except Exception:
+                pass
             codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
             cfg_toml = codex_home / "config.toml"
             if cfg_toml.exists():
                 try:
                     txt = cfg_toml.read_text(encoding="utf-8", errors="ignore")
                     m = re.search(r"CODEX_CLI_PATH\s*=\s*['\"]([^'\"]+codex\.exe)['\"]", txt, re.I)
-                    if m and Path(m.group(1)).exists():
-                        return m.group(1)
+                    if m and Path(m.group(1)).is_file():
+                        candidates.append(Path(m.group(1)))
                 except Exception:
                     pass
-            try:
-                bin_dir = local_root / "OpenAI" / "Codex" / "bin"
-                if bin_dir.is_dir():
-                    for cand in sorted(bin_dir.glob("*/codex.exe"), key=lambda p: p.stat().st_mtime, reverse=True):
-                        if cand.exists():
-                            return str(cand)
-            except Exception:
-                pass
+            if candidates:
+                candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                return str(candidates[0])
     return None
 
 
@@ -341,7 +377,10 @@ class DeliveryAdapter:
         if session.get("source") == "custom":
             return True, "http_inbox", "自定义脚本可通过 /api/msg/inbox 或 SSE 收信"
         if session.get("source") == "doubao":
-            return False, "manual", "豆包桌面端不支持外部消息注入，仅支持监控或手动转发"
+            sid = str(session.get("id") or "")
+            if sid.startswith("doubao:chat:") or sid.count(":") >= 2:
+                return False, "manual", "豆包桌面端对话不支持外部注入（可使用 dispatch_task 唤醒豆包 CLI）"
+            return None, "mcp_inbox", "豆包 CLI 会话可通过 MCP 收件箱互通或由 dispatch_task 唤醒"
         if allow_active and self.supports_active_delivery():
             return self.active_reachability(session)
         return None, "mcp_inbox", "待接收方通过 MCP check_inbox 领信（启用主动投递后可自动唤醒）"
@@ -439,11 +478,12 @@ class ReservedLocalServiceAdapter(DeliveryAdapter):
 
 class CliRunnerAdapter(DeliveryAdapter):
     """
-    统一 CLI 非交互调度适配器（Codex / Claude Code / CodeBuddy / DeepSeek Harness）。
-    通过 stdin 投递 UTF-8 提示词并自动关闭 EOF，避免 Windows 命令行转义与挂起问题。
+    统一 CLI 非交互调度适配器（Codex / Claude Code / CodeBuddy / DeepSeek Harness / Doubao CLI）。
+    通过 stdin 投递 UTF-8 提示词并自动关闭 EOF，避免 Windows 命令行转义与挂起问题；
+    豆包 CLI 优先使用 ACP v1 JSON-RPC 动态注入 desktop-dashboard MCP，实现全双工互通。
     """
 
-    SUPPORTED = ("codex", "claude", "codebuddy", "deepseek")
+    SUPPORTED = ("codex", "claude", "codebuddy", "deepseek", "doubao")
 
     def __init__(self, base_dir, cfg, client_id):
         super().__init__(base_dir, cfg)
@@ -451,6 +491,267 @@ class CliRunnerAdapter(DeliveryAdapter):
 
     def find_exe(self):
         return _find_cli_exe(self.client_id)
+
+    def _resolve_api_url(self):
+        port = None
+        port_file = self.base_dir / "server.port"
+        try:
+            if port_file.exists():
+                p = port_file.read_text(encoding="utf-8").strip()
+                if p.isdigit():
+                    port = int(p)
+        except Exception:
+            pass
+        if not port and isinstance(self.cfg, dict):
+            try:
+                port = int(self.cfg.get("port") or 8765)
+            except Exception:
+                port = 8765
+        return f"http://127.0.0.1:{port or 8765}"
+
+    def _doubao_transport(self):
+        rcfg = (self.cfg.get("cli_runner") or {}) if isinstance(self.cfg, dict) else {}
+        t = str(rcfg.get("doubao_transport") or "").strip().lower()
+        # 若用户在 MCP 管理页动态切换了 config.json，优先读取最新落盘值
+        cfg_file = self.base_dir / "config.json"
+        if cfg_file.exists():
+            try:
+                raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+                disk_t = str(((raw.get("messaging") or {}).get("cli_runner") or {}).get("doubao_transport") or "").strip().lower()
+                if disk_t in ("acp", "cli"):
+                    t = disk_t
+            except Exception:
+                pass
+        return t if t in ("acp", "cli") else "acp"
+
+    def _build_doubao_mcp_env(self, api_url, target_id):
+        """Windows 下 doubao_mcp_helper 启动 stdio MCP 子进程需要显式透传系统关键环境变量。"""
+        seen = set()
+        out = []
+        keep_keys = (
+            "SYSTEMROOT", "COMSPEC", "WINDIR", "PATH",
+            "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "HOMEDRIVE", "HOMEPATH",
+        )
+        env_upper = {k.upper(): (k, v) for k, v in os.environ.items() if v}
+        for key in keep_keys:
+            pair = env_upper.get(key)
+            if pair and key not in seen:
+                seen.add(key)
+                out.append({"name": pair[0], "value": pair[1]})
+        extras = [
+            ("PYTHONIOENCODING", "utf-8"),
+            ("PYTHONUTF8", "1"),
+            ("DESKTOP_DASHBOARD_API", api_url),
+            ("DESKTOP_DASHBOARD_CLIENT", "doubao"),
+            ("DOUBAO_SESSION_ID", target_id),
+        ]
+        for k, v in extras:
+            if k.upper() not in seen:
+                seen.add(k.upper())
+                out.append({"name": k, "value": v})
+        return out
+
+    def run_doubao_acp(self, exe, folder, target_id, prompt, model=None, effort=None,
+                       permission_mode=None, timeout_sec=120.0, on_pid=None):
+        """
+        通过 `doubao acp serve`（ACP v1 JSON-RPC 2.0）启动豆包会话并动态注入 desktop-dashboard MCP。
+        返回 (rc: int, reply_text: str, stderr_text: str, meta: dict)。
+        """
+        rcfg = (self.cfg.get("cli_runner") or {}) if isinstance(self.cfg, dict) else {}
+        pm = str(permission_mode or rcfg.get("doubao_permission_mode") or "bypass_permissions").strip()
+        if pm == "always_allow":
+            pm = "bypass_permissions"
+        if pm not in ("default", "auto", "plan", "bypass_permissions"):
+            pm = "bypass_permissions"
+
+        eff = str(effort or rcfg.get("doubao_effort") or "medium").strip()
+        mdl = str(model or rcfg.get("doubao_model") or "").strip()
+
+        cmd = [exe, "acp", "serve", "--permission-mode", pm, "-C", folder]
+        if mdl:
+            cmd += ["--model", mdl]
+        if eff:
+            cmd += ["--effort", eff]
+
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["DOUBAO_SESSION_ID"] = target_id
+
+        api_url = self._resolve_api_url()
+        py_exe = _resolve_python_exe()
+        bridge_path = str((self.base_dir / "mcp_bridge.py").resolve())
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=folder,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if callable(on_pid):
+            try:
+                on_pid(proc.pid)
+            except Exception:
+                pass
+
+        stderr_lines = []
+        def _drain_stderr():
+            try:
+                for raw in iter(proc.stderr.readline, b""):
+                    ln = raw.decode("utf-8", "replace").rstrip()
+                    if ln:
+                        stderr_lines.append(ln)
+                        if len(stderr_lines) > 40:
+                            del stderr_lines[:10]
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_stderr, daemon=True).start()
+
+        timed_out = [False]
+        def _kill_on_timeout():
+            timed_out[0] = True
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            time.sleep(0.5)
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except Exception:
+                pass
+
+        timer = threading.Timer(timeout_sec, _kill_on_timeout)
+        timer.daemon = True
+        timer.start()
+
+        req_seq = [0]
+        def _send(obj):
+            raw = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            proc.stdin.write(raw)
+            proc.stdin.flush()
+
+        def _rpc(method, params):
+            req_seq[0] += 1
+            cid = req_seq[0]
+            _send({"jsonrpc": "2.0", "id": cid, "method": method, "params": params})
+            chunks = []
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("doubao acp serve 提前断开连接")
+                txt = line.decode("utf-8", "replace").strip()
+                if not txt:
+                    continue
+                try:
+                    msg = json.loads(txt)
+                except Exception:
+                    continue
+                # 服务端回调请求（如 MCP 工具调用审批 session/request_permission）
+                if "method" in msg and "id" in msg:
+                    m = msg.get("method")
+                    if m == "session/request_permission":
+                        opts = (msg.get("params") or {}).get("options") or []
+                        pick = None
+                        for o in opts:
+                            if o.get("kind") in ("allow_always", "allow_once") or "allow" in str(o.get("optionId", "")):
+                                pick = o.get("optionId")
+                                break
+                        if not pick and opts:
+                            pick = opts[0].get("optionId")
+                        _send({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {"outcome": {"outcome": "selected", "optionId": pick or "allow_once"}},
+                        })
+                    else:
+                        _send({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "error": {"code": -32601, "message": f"Unsupported client method: {m}"},
+                        })
+                    continue
+                # 服务端流式推送通知
+                if "method" in msg and "id" not in msg:
+                    p = msg.get("params") or {}
+                    upd = p.get("update") if isinstance(p.get("update"), dict) else p
+                    if isinstance(upd, dict) and upd.get("sessionUpdate") == "agent_message_chunk":
+                        c = upd.get("content") or {}
+                        if isinstance(c, dict) and c.get("type") == "text" and c.get("text"):
+                            chunks.append(c["text"])
+                    continue
+                if msg.get("id") == cid:
+                    return msg, "".join(chunks)
+
+        meta = {"mcp_injected": False, "acp_session_id": None}
+        try:
+            init_res, _ = _rpc("initialize", {
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "desktop-dashboard", "version": "2.0.0"},
+            })
+            if init_res.get("error"):
+                err = init_res["error"]
+                return 1, "", f"ACP initialize 失败: {err.get('message') or err}", meta
+
+            mcp_server_entry = {
+                "name": "desktop-dashboard",
+                "command": py_exe,
+                "args": [bridge_path, "--client", "doubao", "--session", target_id, "--api", api_url],
+                "env": self._build_doubao_mcp_env(api_url, target_id),
+            }
+            sess_res, _ = _rpc("session/new", {
+                "cwd": folder,
+                "mcpServers": [mcp_server_entry],
+            })
+            if sess_res.get("error"):
+                # 若 MCP 注入受限，自动降级为无 MCP 的纯净 ACP 会话，确保派单不失败
+                err_data = (sess_res["error"] or {}).get("data") or {}
+                if err_data.get("reason") in ("mcp_server_start_failed", "mcp_scope_unavailable", "mcp_start_timeout"):
+                    stderr_lines.append(f"[acp-fallback] MCP 注入失败({err_data.get('reason')})，已降级为纯净会话")
+                    sess_res, _ = _rpc("session/new", {"cwd": folder, "mcpServers": []})
+                if sess_res.get("error"):
+                    err = sess_res["error"]
+                    return 1, "", f"ACP session/new 失败: {err.get('message') or err}", meta
+            else:
+                meta["mcp_injected"] = True
+
+            acp_sid = (sess_res.get("result") or {}).get("sessionId")
+            if not acp_sid:
+                return 1, "", "ACP session/new 未返回 sessionId", meta
+            meta["acp_session_id"] = acp_sid
+
+            prompt_res, reply_text = _rpc("session/prompt", {
+                "sessionId": acp_sid,
+                "prompt": [{"type": "text", "text": prompt}],
+            })
+            if prompt_res.get("error"):
+                err = prompt_res["error"]
+                return 1, reply_text.strip(), f"ACP session/prompt 失败: {err.get('message') or err}", meta
+            return 0, reply_text.strip(), "\n".join(stderr_lines[-20:]), meta
+        except Exception as exc:
+            if timed_out[0]:
+                return -1, "", "\n".join(stderr_lines[-20:]), meta
+            return 1, "", f"{exc}\n" + "\n".join(stderr_lines[-15:]), meta
+        finally:
+            timer.cancel()
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
     def build_command(self, exe, folder, session_uuid, prompt, model=None, effort=None,
                       permission_mode=None, out_file=None):
@@ -513,6 +814,22 @@ class CliRunnerAdapter(DeliveryAdapter):
             env["DSH_SESSION_ID"] = session_uuid
             return cmd, env, prompt
 
+        if self.client_id == "doubao":
+            pm = str(permission_mode or rcfg.get("doubao_permission_mode") or "always_allow").strip()
+            if pm == "bypass_permissions":
+                pm = "always_allow"
+            if pm not in ("ask_always", "ask_risky", "always_allow"):
+                pm = "always_allow"
+            eff = str(effort or rcfg.get("doubao_effort") or "medium").strip()
+            mdl = str(model or rcfg.get("doubao_model") or "").strip()
+            cmd = [exe, "-C", folder, "-p", "-", "--permission-mode", pm, "--output-format", "json"]
+            if mdl:
+                cmd += ["--model", mdl]
+            if eff:
+                cmd += ["--effort", eff]
+            env["DOUBAO_SESSION_ID"] = session_uuid
+            return cmd, env, prompt
+
         return None, env, prompt
 
 
@@ -521,7 +838,7 @@ def build_adapter_registry(base_dir, cfg):
     for cid in CLIENT_SPECS:
         if cid in ("claude", "deepseek"):
             reg[cid] = FileChannelAdapter(base_dir, cfg, cid)
-        elif cid in ("codex", "codebuddy"):
+        elif cid in ("codex", "codebuddy", "doubao"):
             reg[cid] = CliRunnerAdapter(base_dir, cfg, cid)
         elif cid == "antigravity":
             reg[cid] = ReservedLocalServiceAdapter(base_dir, cfg, cid, "Antigravity Local Language Server")
@@ -662,6 +979,8 @@ class AgentBus:
                 "delivered_at": m.get("delivered_at"),
                 "replied_at": m.get("replied_at"),
             }
+            if m.get("silent_ack"):
+                item["silent_ack"] = True
             # 未领走的排队消息保留正文，避免重启 server.py 后丢失待领消息
             if m["state"] == "queued" and m.get("formatted_text"):
                 item["formatted_text"] = m["formatted_text"]
@@ -960,10 +1279,14 @@ class AgentBus:
             return {"delivered": False, "reason": f"配置已禁用向 {target_client} 发送消息"}
 
         if target_client == "doubao":
-            return {
-                "delivered": False,
-                "reason": "豆包桌面端不支持外部注入，无法自动投递（请人工转发）",
-            }
+            is_reg = False
+            with self.lock:
+                is_reg = target_id in self._registered
+            if not is_reg and not target_row.get("reachable"):
+                return {
+                    "delivered": False,
+                    "reason": "该豆包桌面端会话不支持外部注入，请改用 dispatch_task(client=\"doubao\") 唤醒豆包 CLI 或发给已注册的豆包 MCP 会话",
+                }
 
         # Chain & Pass 防死循环计算
         max_passes = int(self.mcfg.get("max_passes", 10))
@@ -1054,6 +1377,7 @@ class AgentBus:
                     record["state"] = new_state
                     record["reason"] = reason
 
+        implicit_acked = 0
         with self.lock:
             self._messages.append(record)
             self._by_id[msg_id] = record
@@ -1062,13 +1386,28 @@ class AgentBus:
             if parent_msg and not parent_msg.get("replied_by"):
                 parent_msg["replied_by"] = msg_id
                 parent_msg["replied_at"] = round(now, 3)
+                if not parent_msg.get("delivered_at"):
+                    parent_msg["delivered_at"] = round(now, 3)
                 parent_msg["state"] = "replied"
                 parent_msg["reason"] = f"已由 {msg_id} 回复"
+            # 隐式签收：A 给 B 发消息时（哪怕没传 reply_to），把之前 B → A 的 queued 消息一并标为 delivered
+            if sender_client != "user" and target_client != "user":
+                for prev in self._messages:
+                    if prev["id"] == msg_id or prev["state"] != "queued":
+                        continue
+                    if (
+                        self._same_session(sender_id, prev["to"])
+                        and self._same_session(target_id, prev["from"])
+                    ):
+                        prev["state"] = "delivered"
+                        prev["delivered_at"] = round(now, 3)
+                        prev["reason"] = f"对方已通过 {msg_id} 回复（隐式签收）"
+                        implicit_acked += 1
             self._messages = self._messages[-500:]
             self._save_journal_locked()
             self._bump_locked()
 
-        return {
+        resp = {
             "delivered": True,
             "id": msg_id,
             "to": target_id,
@@ -1079,6 +1418,9 @@ class AgentBus:
             "pass": pass_no,
             "reason": record["reason"],
         }
+        if implicit_acked > 0:
+            resp["implicit_acked"] = implicit_acked
+        return resp
 
     # ---------- 收件箱领取（支持长轮询等待） ----------
     def check_inbox(self, recipient_id, peek=False, wait_sec=0.0):
@@ -1128,7 +1470,7 @@ class AgentBus:
 
         return {"recipient": recipient_id, "count": len(out), "messages": out}
 
-    def ack_message(self, msg_id, state="delivered", reason=""):
+    def ack_message(self, msg_id, state="delivered", reason="", silent=False):
         if state not in ("delivered", "replied", "refused"):
             return {"ok": False, "error": "非法状态"}
         with self.lock:
@@ -1137,12 +1479,36 @@ class AgentBus:
                 return {"ok": False, "error": "消息不存在"}
             m["state"] = state
             if state == "delivered" and not m.get("delivered_at"):
-                m["delivered_at"] = round(time.time(), 3)
+                m["delivered_at"] = m["created_at"] if silent else round(time.time(), 3)
+            if silent:
+                m["silent_ack"] = True
             if reason:
                 m["reason"] = str(reason)[:160]
             self._save_journal_locked()
             self._bump_locked()
         return {"ok": True, "id": msg_id, "state": state}
+
+    def ack_all_queued(self, reason="用户手动全部签收", silent=True):
+        """一键将当前总线中所有处于 queued 待领状态的消息标为已签收。"""
+        now = round(time.time(), 3)
+        acked_ids = []
+        with self.lock:
+            self._prune_locked(now)
+            for m in self._messages:
+                if m["state"] != "queued":
+                    continue
+                m["state"] = "delivered"
+                if not m.get("delivered_at"):
+                    m["delivered_at"] = m["created_at"] if silent else now
+                if silent:
+                    m["silent_ack"] = True
+                if reason:
+                    m["reason"] = str(reason)[:160]
+                acked_ids.append(m["id"])
+            if acked_ids:
+                self._save_journal_locked()
+                self._bump_locked()
+        return {"ok": True, "acked": len(acked_ids), "ids": acked_ids}
 
     def list_sent(self, caller_id, limit=20, since=None):
         limit = max(1, min(100, int(limit or 20)))
@@ -1173,6 +1539,8 @@ class AgentBus:
             client = "deepseek"
         elif client == "cb":
             client = "codebuddy"
+        elif client == "db":
+            client = "doubao"
         if client not in CLIENT_SPECS:
             return {"delivered": False, "reason": f"未知客户端：{client}"}
         if client not in CliRunnerAdapter.SUPPORTED:
@@ -1291,52 +1659,84 @@ class AgentBus:
             out_file = None
             tmp_path = None
             try:
-                if client == "codex":
-                    fd, tmp_path = tempfile.mkstemp(prefix="dd_codex_", suffix=".txt")
-                    os.close(fd)
-                    out_file = tmp_path
+                use_doubao_acp = (client == "doubao" and runner._doubao_transport() == "acp")
+                if use_doubao_acp:
+                    def _on_pid(pid):
+                        with self.lock:
+                            if target_id in self._registered:
+                                self._registered[target_id]["pid"] = pid
 
-                cmd, env, stdin_text = runner.build_command(
-                    exe, folder, session_uuid, text,
-                    model=model, effort=effort, permission_mode=permission_mode, out_file=out_file
-                )
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=folder,
-                    env=env,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    creationflags=CREATE_NO_WINDOW,
-                )
-                with self.lock:
-                    if target_id in self._registered:
-                        self._registered[target_id]["pid"] = proc.pid
-
-                try:
-                    raw_out, raw_err = proc.communicate(
-                        input=stdin_text.encode("utf-8"), timeout=timeout_sec
+                    rc, final_txt, stderr_txt, acp_meta = runner.run_doubao_acp(
+                        exe, folder, target_id, text,
+                        model=model, effort=effort, permission_mode=permission_mode,
+                        timeout_sec=timeout_sec, on_pid=_on_pid,
                     )
-                    rc = proc.returncode
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                    raw_out, raw_err = proc.communicate()
-                    rc = -1
+                    stdout_txt = final_txt
+                    if acp_meta.get("acp_session_id"):
+                        with self.lock:
+                            if target_id in self._registered:
+                                self._registered[target_id]["acp_session_id"] = acp_meta["acp_session_id"]
+                                self._registered[target_id]["mcp_injected"] = bool(acp_meta.get("mcp_injected"))
+                else:
+                    if client == "codex":
+                        fd, tmp_path = tempfile.mkstemp(prefix="dd_codex_", suffix=".txt")
+                        os.close(fd)
+                        out_file = tmp_path
 
-                stdout_txt = (raw_out or b"").decode("utf-8", "replace").strip()
-                stderr_txt = (raw_err or b"").decode("utf-8", "replace").strip()
+                    cmd, env, stdin_text = runner.build_command(
+                        exe, folder, session_uuid, text,
+                        model=model, effort=effort, permission_mode=permission_mode, out_file=out_file
+                    )
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=folder,
+                        env=env,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        creationflags=CREATE_NO_WINDOW,
+                    )
+                    with self.lock:
+                        if target_id in self._registered:
+                            self._registered[target_id]["pid"] = proc.pid
 
-                final_txt = ""
-                if out_file and Path(out_file).exists():
                     try:
-                        final_txt = Path(out_file).read_text(encoding="utf-8", errors="replace").strip()
-                    except Exception:
-                        final_txt = ""
-                if not final_txt:
-                    final_txt = stdout_txt
+                        raw_out, raw_err = proc.communicate(
+                            input=stdin_text.encode("utf-8"), timeout=timeout_sec
+                        )
+                        rc = proc.returncode
+                    except subprocess.TimeoutExpired:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        raw_out, raw_err = proc.communicate()
+                        rc = -1
+
+                    stdout_txt = (raw_out or b"").decode("utf-8", "replace").strip()
+                    stderr_txt = (raw_err or b"").decode("utf-8", "replace").strip()
+
+                    final_txt = ""
+                    if out_file and Path(out_file).exists():
+                        try:
+                            final_txt = Path(out_file).read_text(encoding="utf-8", errors="replace").strip()
+                        except Exception:
+                            final_txt = ""
+                    if not final_txt and client == "doubao" and stdout_txt:
+                        try:
+                            parsed = json.loads(stdout_txt)
+                            if isinstance(parsed, dict):
+                                res_obj = parsed.get("result")
+                                if isinstance(res_obj, dict) and res_obj.get("content") is not None:
+                                    final_txt = str(res_obj.get("content")).strip()
+                                if parsed.get("session_id"):
+                                    with self.lock:
+                                        if target_id in self._registered:
+                                            self._registered[target_id]["doubao_session_id"] = str(parsed["session_id"])
+                        except Exception:
+                            pass
+                    if not final_txt:
+                        final_txt = stdout_txt
 
                 ok_run = (rc == 0 and bool(final_txt))
                 if rc == -1:
@@ -1453,6 +1853,7 @@ class AgentBus:
             "created_at": m["created_at"],
             "delivered_at": m.get("delivered_at"),
             "replied_at": m.get("replied_at"),
+            "silent_ack": bool(m.get("silent_ack", False)),
         }
 
     def snapshot(self, limit=30):

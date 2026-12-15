@@ -881,7 +881,7 @@ function renderAgents(a) {
   // 更新发消息下拉框（保留当前选中值）
   const sel = $("msgTarget");
   const prevVal = sel.value;
-  const sendable = a.agents.filter((g) => g.source !== "doubao");
+  const sendable = a.agents.filter((g) => !(g.source === "doubao" && String(g.id || "").startsWith("doubao:chat:")));
   const opts = ['<option value="">选择目标会话…</option>'].concat(
     sendable.slice(0, 25).map((g) =>
       `<option value="${esc(g.id)}">[${esc(SOURCE_TXT[g.source] || g.source)}] ${esc((g.title || g.name).slice(0, 26))}</option>`

@@ -98,19 +98,19 @@
     "doubao": {
       "id": "doubao",
       "name": "豆包",
-      "role": "轻量观察员",
+      "role": "全能协作助手",
       "accent": "#45c7d4",
       "avatar": "portrait_doubao.webp",
       "pos": "46% 12%",
       "zoom": 1.22,
-      "cli_dispatch": false,
+      "cli_dispatch": true,
       "bubbles": {
-        "working": "正在整理对话内容哦…",
+        "working": "豆包 ACP 全速处理中…",
         "waiting": "等你回复中～",
-        "review": "聊完啦，来看看吧",
+        "review": "搞定啦，来看看结果吧",
         "stuck": "稍微停顿了一下",
-        "error": "桌面端状态异常",
-        "idle": "豆包常驻观察中～"
+        "error": "豆包执行异常，查看日志",
+        "idle": "豆包已接入 · 随时可派单"
       }
     },
     "kimi": {
