@@ -1372,9 +1372,15 @@ namespace DesktopWidget
         {
             try
             {
-                string userData = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "DesktopDashboard", "WebView2");
+                // 默认落在 %LOCALAPPDATA%\DesktopDashboard\WebView2。
+                // WEBVIEW2_USER_DATA_FOLDER 仅供隔离测试使用：多个实例并发时
+                // 共用同一个数据目录会争抢单例锁，实测报 0x800700AA。
+                string overrideDir = Environment.GetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER");
+                string userData = string.IsNullOrEmpty(overrideDir)
+                    ? Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "DesktopDashboard", "WebView2")
+                    : overrideDir;
                 Directory.CreateDirectory(userData);
                 // 必须在 CreateCoreWebView2EnvironmentWithOptions 之前注入：
                 // 仪表常处于未点击/锁定穿透状态，默认的 autoplay 策略会让语音播报被静默拦截。
@@ -2759,6 +2765,42 @@ namespace DesktopWidget
         }
     }
 
+    /* ================= 优雅关闭信号 =================
+     * 供构建脚本等外部进程请求宿主「干净退出」。
+     *
+     * 背景：Host.OnClosed 会在窗口关闭后 1.2 秒重建窗口，所以外部发 WM_CLOSE
+     * （CloseMainWindow）无法让宿主退出，只会让它连同 WebView2 控制器重启一遍；
+     * 而 Stop-Process -Force 强杀会让 WebView2 控制器来不及释放单例锁，
+     * 2026-12-15 实测导致用户数据目录被锁死、仪表再也起不来。
+     * 因此这里用具名事件把信号送到宿主自己的 UI 线程，走
+     * Shutdown() → form.Close() → controller.Close() 的正常释放路径。
+     */
+    internal static class ShutdownSignal
+    {
+        private const string EventName = "Local\\DesktopDashboardWidgetHostShutdown";
+
+        public static EventWaitHandle OpenOrCreate()
+        {
+            return new EventWaitHandle(false, EventResetMode.ManualReset, EventName);
+        }
+
+        /// <summary>发出关闭信号。幂等：没有实例在跑时也返回 0。</summary>
+        public static int Send()
+        {
+            try
+            {
+                using (var evt = OpenOrCreate()) { evt.Set(); }
+                Dbg.Log("--shutdown 信号已发出");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Dbg.Log("--shutdown 失败：" + ex.Message);
+                return 1;
+            }
+        }
+    }
+
     /* ================= 进程入口 ================= */
     internal class Host : ApplicationContext
     {
@@ -2771,6 +2813,44 @@ namespace DesktopWidget
         {
             cfg = c;
             NewForm();
+            StartShutdownWatcher();
+        }
+
+        /// <summary>后台等关闭信号，收到后切回 UI 线程走正常退出路径。</summary>
+        private void StartShutdownWatcher()
+        {
+            try
+            {
+                var evt = ShutdownSignal.OpenOrCreate();
+                var t = new Thread(delegate()
+                {
+                    try
+                    {
+                        while (evt.WaitOne())
+                        {
+                            evt.Reset();
+                            if (shuttingDown) continue;
+                            // Shutdown() 与 ExitThread() 都只能在 UI 线程调用，
+                            // 所以无论窗口是否还在，一律经 BeginInvoke 切回 UI 线程；
+                            // 窗口已销毁时 BeginInvoke 抛异常，此时 Application.Run
+                            // 本身就该结束了，直接结束看门狗即可。
+                            var f = form;
+                            try
+                            {
+                                if (f != null && !f.IsDisposed)
+                                    f.BeginInvoke((MethodInvoker)delegate { Shutdown(); });
+                                else return;
+                            }
+                            catch { return; }
+                        }
+                    }
+                    catch { }
+                });
+                t.IsBackground = true;
+                t.Name = "shutdown-watcher";
+                t.Start();
+            }
+            catch (Exception ex) { Dbg.Log("关闭信号监听启动失败：" + ex.Message); }
         }
 
         private void NewForm()
@@ -2827,6 +2907,14 @@ namespace DesktopWidget
             {
                 try { using (var f = new WidgetForm(cfg, null)) f.WriteInfo(info); }
                 catch (Exception ex) { Dbg.Log("--info 出错：" + ex.Message); }
+                return;
+            }
+
+            // --shutdown：只发信号就退出。必须放在 mutex 之前，
+            // 否则已有实例在跑时会被单实例保护挡掉，信号永远发不出去。
+            if (args != null && Array.IndexOf(args, "--shutdown") >= 0)
+            {
+                ShutdownSignal.Send();
                 return;
             }
 

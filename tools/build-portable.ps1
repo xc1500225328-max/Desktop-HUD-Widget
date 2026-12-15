@@ -1,4 +1,4 @@
-# 桌面仪表 · 便携版单文件打包脚本
+﻿# 桌面仪表 · 便携版单文件打包脚本
 # ============================================================================
 # 产出 dist/DesktopHUD-Portable.exe：一个 EXE 双击即用，内含 Python 运行时、
 # 采集服务、WebView2 宿主、前端页面、图标与语音包。目标机无需安装 Python。
@@ -119,14 +119,39 @@ if ($SkipWidgetBuild) {
     if (-not (Test-Path (Join-Path $Root 'widget-host.exe'))) { Fail '未找到 widget-host.exe，无法跳过。' }
 } else {
     Step '编译 WebView2 宿主 widget-host.exe'
-    # 运行中的宿主会锁住输出文件，先提示并尝试优雅关闭
+    # 运行中的宿主会锁住输出文件。这里必须走宿主自己的优雅退出路径，
+    # 不能用 CloseMainWindow（Host.OnClosed 会在 1.2 秒后重建窗口，等于重启）
+    # 更不能用 Stop-Process -Force（WebView2 控制器来不及释放单例锁，
+    # 2026-12-15 实测导致用户数据目录被锁死、仪表再也起不来）。
     $running = Get-Process -Name 'widget-host' -ErrorAction SilentlyContinue
     if ($running) {
-        Write-Host '检测到 widget-host 正在运行，正在关闭以便覆盖输出文件...' -ForegroundColor Yellow
-        $running | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch { } }
-        Start-Sleep -Seconds 2
-        Get-Process -Name 'widget-host' -ErrorAction SilentlyContinue | Stop-Process -Force
-        Start-Sleep -Milliseconds 500
+        Write-Host '检测到 widget-host 正在运行，正在请求优雅退出...' -ForegroundColor Yellow
+        $hostExeRunning = $running | Select-Object -First 1 -ExpandProperty Path
+        $signaled = $false
+        if ($hostExeRunning -and (Test-Path $hostExeRunning)) {
+            # 用正在运行的那份 exe 发信号，版本不一致时也能命中同一个具名事件
+            $p = Start-Process -FilePath $hostExeRunning -ArgumentList '--shutdown' -PassThru -Wait
+            $signaled = ($p.ExitCode -eq 0)
+            Write-Host "  --shutdown 退出码: $($p.ExitCode)"
+        } else {
+            Write-Host '  [警告] 取不到运行中宿主的路径，无法发信号' -ForegroundColor DarkYellow
+        }
+
+        # 轮询等待真正退出，绝不中途强杀
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline) {
+            if (-not (Get-Process -Name 'widget-host' -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        $stillRunning = Get-Process -Name 'widget-host' -ErrorAction SilentlyContinue
+        if ($stillRunning) {
+            Write-Host "`n[中止] widget-host 未在 30 秒内退出：" -ForegroundColor Red
+            $stillRunning | ForEach-Object { Write-Host ("  pid={0}  {1}" -f $_.Id, $_.Path) -ForegroundColor Red }
+            Write-Host '请从系统托盘右键「✕ 退出」后重新构建。' -ForegroundColor Yellow
+            Write-Host '（强制结束进程会损坏 WebView2 用户数据目录，故此处不做兜底强杀。）' -ForegroundColor Yellow
+            exit 1
+        }
+        Write-Host '  宿主已干净退出，可以覆盖输出文件' -ForegroundColor Green
     }
     $outExe = Join-Path $Root 'widget-host.exe'
     $prevEap = $ErrorActionPreference
