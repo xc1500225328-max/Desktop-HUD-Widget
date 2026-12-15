@@ -38,6 +38,28 @@ foreach ($n in 'HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy') {
 function Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 function Fail($msg) { Write-Host "`n[失败] $msg" -ForegroundColor Red; exit 1 }
 
+# 工作区若曾被沙箱工具贴过 Low Mandatory Level（低完整性继承），新生成的 EXE 会继承
+# 低完整性标签，启动后会被 Windows MIC 降权到 Low Integrity，导致无法写入 %LOCALAPPDATA%
+#（WebView2 报 hr=0x800700AA，便携启动器也写不进 %LOCALAPPDATA%\DesktopHUD）。
+# 这里显式把产物完整性标签设为 Medium；若构建进程本身处于低完整性沙箱无法提权，则明确告警。
+function Ensure-MediumIntegrity([string]$FilePath) {
+    if (-not (Test-Path $FilePath)) { return }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & icacls $FilePath /setintegritylevel Medium 2>&1 | Out-Null
+        $acl = (& icacls $FilePath 2>&1) -join "`n"
+        if ($acl -match 'Low Mandatory Level') {
+            Write-Host "  [警告] $FilePath 仍带有 Low Mandatory Level（当前终端可能处于低完整性沙箱），" -ForegroundColor Yellow
+            Write-Host "         请在普通终端执行：icacls `"$FilePath`" /setintegritylevel Medium" -ForegroundColor Yellow
+        }
+    } catch {
+        # 非 NTFS 或无 icacls 环境忽略
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 # ---------------------------------------------------------------- 前置检查
 Step '检查构建工具链'
 
@@ -67,6 +89,8 @@ if (-not (Test-Path $VenvPy)) {
     }
 }
 Write-Host "venv: $VenvPy"
+Ensure-MediumIntegrity $VenvPy
+Ensure-MediumIntegrity (Join-Path $BuildDir 'venv\Scripts\pythonw.exe')
 
 # venv 可能刚建好（CI 场景）或缺少依赖，这里统一补齐，幂等
 $needInstall = $false
@@ -112,6 +136,8 @@ if ($SkipServerBuild) {
 }
 $ServerDir = Join-Path $BuildDir 'dist\server'
 if (-not (Test-Path (Join-Path $ServerDir 'server.exe'))) { Fail 'server.exe 未生成。' }
+Ensure-MediumIntegrity (Join-Path $ServerDir 'server.exe')
+Ensure-MediumIntegrity (Join-Path $Root 'sensors\sensor-probe.exe')
 
 # ------------------------------------------------------------ widget-host.exe
 if ($SkipWidgetBuild) {
@@ -171,6 +197,7 @@ if ($SkipWidgetBuild) {
     if ($cscExit -ne 0 -or -not (Test-Path $outExe)) {
         Fail 'widget-host.exe 编译失败（若正在运行请先退出托盘程序）。'
     }
+    Ensure-MediumIntegrity $outExe
 }
 
 # ---------------------------------------------------------------- 组装目录
@@ -272,6 +299,8 @@ try {
     $out.Write($magic, 0, $magic.Length)
     $out.Write($lenBytes, 0, $lenBytes.Length)
 } finally { $out.Dispose() }
+
+Ensure-MediumIntegrity $OutExe
 
 if (-not $KeepStage) {
     Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue

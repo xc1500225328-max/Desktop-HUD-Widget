@@ -18,5 +18,8 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem 防止工作区继承了 Low Mandatory Level 导致编译产物以低完整性运行而无法写入 %LOCALAPPDATA%
+icacls widget-host.exe /setintegritylevel Medium >nul 2>nul
+
 echo Build succeeded!
 exit /b 0
