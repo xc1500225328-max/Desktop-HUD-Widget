@@ -2189,8 +2189,8 @@ function bindMessaging() {
    ============================================================ */
 const PERF_PROFILES = [
   { id: "high", name: "high · 全特效", desc: "现有表现全开：所有动画、backdrop-filter 与阴影保留。CPU/GPU 占用最高。" },
-  { id: "balanced", name: "balanced · 平衡（默认）", desc: "关闭 backdrop-filter、保留主要动画、开启可见性暂停（窗口被遮挡时停止重绘）。" },
-  { id: "eco", name: "eco · 省电", desc: "只保留 2 个必要动画、关闭全部 backdrop-filter 与重阴影、星轨改为 15 秒重绘。适合笔记本。" },
+  { id: "balanced", name: "balanced · 平衡（默认）", desc: "局部 30fps Canvas 保留呼吸微星与双层无滤镜轨道光点；其余区域零持续动画，关闭毛玻璃与高频过渡。" },
+  { id: "eco", name: "eco · 省电", desc: "完全静态星轨，不运行持续动画；关闭毛玻璃、高斯模糊滤镜与高频过渡，适合笔记本。" },
 ];
 function htmlAdvanced() {
   const st = APP.data.settings || {};

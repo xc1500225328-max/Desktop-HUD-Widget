@@ -6206,11 +6206,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(res, 200 if res.get("delivered") else 400)
 
         if path == "/api/msg/ack":
-            res = self.bus.ack_message(
-                payload.get("id"),
-                state=str(payload.get("state") or "delivered"),
-                reason=str(payload.get("reason") or ""),
-            )
+            if payload.get("all"):
+                res = self.bus.ack_all_queued(
+                    reason=str(payload.get("reason") or "用户一键签收"),
+                    silent=bool(payload.get("silent", True)),
+                )
+            else:
+                res = self.bus.ack_message(
+                    payload.get("id"),
+                    state=str(payload.get("state") or "delivered"),
+                    reason=str(payload.get("reason") or ""),
+                    silent=bool(payload.get("silent", False)),
+                )
             return self._json(res, 200 if res.get("ok") else 400)
 
         if path == "/api/msg/register":

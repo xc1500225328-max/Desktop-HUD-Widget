@@ -870,6 +870,12 @@ html[data-theme="frost"] .dp-ta{background:rgba(255,255,255,.82)}
 .mcp-flow-pill.queued .fp-dot{
   background:var(--warn);box-shadow:0 0 8px var(--warn);animation:pulse 1.0s infinite;
 }
+.mcp-flow-pill.stale-queued{
+  color:var(--warn);border-color:rgba(242,166,68,.34);background:rgba(242,166,68,.09);
+}
+.mcp-flow-pill.stale-queued .fp-dot{background:var(--warn);opacity:.78}
+.mcp-flow-pill.clickable{cursor:pointer}
+.mcp-flow-pill.clickable:hover{filter:brightness(1.16);border-color:var(--warn)}
 
 .orbit-stage{
   position:relative;flex:1 1 0;min-height:172px;width:100%;
@@ -888,6 +894,11 @@ html[data-theme="frost"] .dp-ta{background:rgba(255,255,255,.82)}
 .orbit-svg{
   position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;
 }
+.orbit-fx-canvas{
+  position:absolute;inset:0;width:100%;height:100%;
+  display:none;pointer-events:none;contain:strict;
+}
+html.perf-balanced .orbit-fx-canvas{display:block}
 .orbit-star{
   fill:var(--orbit-star);
   animation:starTwinkle var(--tw,4.5s) ease-in-out var(--td,0s) infinite;
@@ -1589,51 +1600,40 @@ html.layout-edit .layout-bar{display:flex}
    ------------------------------------------------------------
    实测基线：WebView2 gpu 41% + renderer 25%（占单核），大头是
    持续合成动画与 6 层 backdrop-filter。这里按档位关掉它们。
-   perf-balanced：默认，关模糊保动画
-   perf-eco     ：只留必要动画，关模糊与重阴影
+   perf-balanced：默认，局部 30fps Canvas 保留微星与光点，其余零持续动画
+   perf-eco     ：关闭持续动画、模糊与重阴影
    html.page-hidden：窗口不可见 / 被遮挡，全停
    ============================================================ */
 
-/* balanced：去掉全部背景模糊（渲染最贵的一项），动画保留 */
 html[data-layout="landscape"] #btnLayoutEdit{display:none}
-html.perf-balanced .wall,
-html.perf-balanced .popover,
-html.perf-balanced .dispatch-mask,
-html.perf-balanced .orbit-banner,
-html.perf-balanced .layout-bar,
-html.perf-eco .wall,
-html.perf-eco .popover,
-html.perf-eco .dispatch-mask,
-html.perf-eco .orbit-banner,
-html.perf-eco .layout-bar{
+html:is(.perf-balanced,.perf-eco) :is(.wall,.popover,.dispatch-mask,.orbit-banner,.layout-bar,.onode-meta){
   backdrop-filter:none !important;
   -webkit-backdrop-filter:none !important;
 }
 
-/* eco：再把持续动画与重阴影关掉 */
-html.perf-eco .wall{box-shadow:none}
-html.perf-eco .kpi-ring svg,
-html.perf-eco .wave-svg,
-html.perf-eco .orbit-svg{contain:layout paint}
-html.perf-eco .live-pill.live .ld,
-html.perf-eco .st-working .ag-row2 .lv-dot,
-html.perf-eco .st-thinking .ag-row2 .lv-dot,
-html.perf-eco .scard.st-working .scard-art img,
-html.perf-eco .scard.st-thinking .scard-art img,
-html.perf-eco .star-field i,
-html.perf-eco .orbit-star,
-html.perf-eco .orbit-spin-slow,
-html.perf-eco .orbit-spin-fast,
-html.perf-eco .orbit-spin-rev,
-html.perf-eco .orbit-sweep,
-html.perf-eco .orbit-flow-dash,
-html.perf-eco .hub-wave,
-html.perf-eco .onode-orb::after{
+html:is(.perf-balanced,.perf-eco) :is(.kpi-ring svg,.wave-svg,.orbit-svg){contain:layout paint}
+html:is(.perf-balanced,.perf-eco) .scard:is(.st-working,.st-thinking)::after{
+  animation:none !important;
+  background-size:100% 100%;
+}
+html:is(.perf-balanced,.perf-eco) :is(
+  .orbit-sweep,.orbit-flow-dash,.ag-card.st-review,.scard.st-review,
+  .live-pill.live .ld,.st-working .ag-row2 .lv-dot,.st-thinking .ag-row2 .lv-dot,
+  .scard.st-working .scard-art img,.scard.st-thinking .scard-art img,
+  .orbit-spin-slow,.orbit-spin-fast,.orbit-spin-rev,.hub-wave,.onode-orb::after,
+  .mcp-flow-pill.active .fp-dot,.mcp-flow-pill.queued .fp-dot,.onode.tier-exchanging .onode-dot
+){
   animation:none !important;
 }
-html.perf-eco .ring-fg,
-html.perf-eco .pbar>i,
-html.perf-eco .drow .bar>i{transition:none !important}
+html:is(.perf-balanced,.perf-eco) :is(.ring-fg,.pbar>i,.drow .bar>i){transition:none !important}
+
+/* eco：再把星轨微星与外层重阴影静态化 */
+html.perf-eco .wall{box-shadow:none}
+html.perf-eco .star-field i,
+html.perf-eco .orbit-star{
+  animation:none !important;
+}
+html.perf-eco .orbit-star{opacity:.3}
 
 /* 页面不可见 / 被宿主遮挡：暂停一切动画与过渡 */
 html.page-hidden *,
@@ -1926,6 +1926,7 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
       </div>
       <div class="orbit-stage" id="orbitStage">
         <svg class="orbit-svg" id="orbitSvg" aria-hidden="true"></svg>
+        <canvas class="orbit-fx-canvas" id="orbitFx" aria-hidden="true"></canvas>
         <div class="orbit-banner" id="orbitBanner"></div>
         <div class="orbit-nodes" id="orbitNodes"></div>
         <div class="orbit-legend">
@@ -2004,9 +2005,10 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
         <button class="dp-chip" data-dp-cid="claude" style="--c-brand:#e88c5a">Claude CLI</button>
         <button class="dp-chip" data-dp-cid="codebuddy" style="--c-brand:#60a5fa">CodeBuddy CLI</button>
         <button class="dp-chip" data-dp-cid="deepseek" style="--c-brand:#8b92ff">DSH CLI</button>
+        <button class="dp-chip" data-dp-cid="doubao" style="--c-brand:#45c7d4">豆包 CLI</button>
       </div>
       <div class="dp-row" id="dpEffortRow">
-        <span>Codex 推理档位：</span>
+        <span id="dpEffortLabel">Codex 推理档位：</span>
         <select class="dp-select" id="dpEffort">
           <option value="low" selected>low（轻量极速）</option>
           <option value="medium">medium（均衡）</option>
@@ -2287,9 +2289,11 @@ async function saveLayout(silent) {
 function applyPerfProfile(profile) {
   const root = document.documentElement;
   const p = (profile === "high" || profile === "eco") ? profile : "balanced";
+  const changed = !root.classList.contains("perf-" + p);
   root.classList.remove("perf-high", "perf-balanced", "perf-eco");
   root.classList.add("perf-" + p);
   UI_STATE.perf.profile = p;
+  if (changed && $("orbitSvg")) renderOrbit(true);
 }
 
 /* ---------- 可见性暂停：这是省 GPU/CPU 最有效的一刀 ---------- */
@@ -2298,6 +2302,14 @@ function setPageHidden(hidden) {
   if (pageHidden === hidden) return;
   pageHidden = hidden;
   document.documentElement.classList.toggle("page-hidden", hidden);
+  const svg = $("orbitSvg");
+  if (svg) {
+    try {
+      if (hidden) svg.pauseAnimations();
+      else svg.unpauseAnimations();
+    } catch (_) {}
+  }
+  if (typeof syncOrbitFxTimer === "function") syncOrbitFxTimer();
   if (hidden) {
     // 停掉所有周期任务，避免不可见时还在算
     stopTimers();
@@ -2967,7 +2979,7 @@ const DEFAULT_AVATAR_ROSTER = {
   claude:      { id: "claude",      name: "Claude",      role: "严谨评审官", accent: "#e88c5a", avatar: "claude.webp",      pos: "50% 6%",  zoom: 1.24, cli_dispatch: true,  bubbles: { working: "深度架构推演与审查中…", thinking: "Claude 正在深度思考…", waiting: "有几处细节想和你确认", review: "评审报告已就绪，请查阅", stuck: "上下文较复杂，正在梳理", error: "遇到限制，请查看反馈", idle: "Claude 待命 · 可随时评审" } },
   deepseek:    { id: "deepseek",    name: "DSH",         role: "深蓝情报员", accent: "#8b92ff", avatar: "deepseek.webp",    pos: "50% 8%",  zoom: 1.26, cli_dispatch: true,  bubbles: { working: "全网情报检索与推理中…", thinking: "DSH 正在检索与推理…", waiting: "收到信件，待你确认", review: "情报已回传，请查收！", stuck: "数据拉取稍慢，再等等", error: "凭据或线路异常，需查看", idle: "DSH 在线 · 随时检索" } },
   codebuddy:   { id: "codebuddy",   name: "CodeBuddy",   role: "敏捷协作搭档", accent: "#60a5fa", avatar: "codebuddy.jpg",  pos: "50% 11%", zoom: 1.34, cli_dispatch: true,  bubbles: { working: "敏捷协作，火速推进中！", thinking: "CodeBuddy 正在思考…", waiting: "等你一声令下继续", review: "搞定啦，快来看看效果！", stuck: "这边稍微卡壳了，看一眼", error: "出了点小状况，已上报", idle: "CodeBuddy 就位 · 随时支援" } },
-  doubao:      { id: "doubao",      name: "豆包",        role: "只读观察员", accent: "#45c7d4", avatar: "doubao.jpg",       pos: "46% 12%", zoom: 1.22, cli_dispatch: false, bubbles: { working: "正在整理对话内容哦…", thinking: "豆包正在琢磨…", waiting: "等你回复中～", review: "聊完啦，来看看吧", stuck: "稍微停顿了一下", error: "桌面端状态异常", idle: "豆包常驻观察中（不走 MCP）" } },
+  doubao:      { id: "doubao",      name: "豆包",        role: "全能协作助手", accent: "#45c7d4", avatar: "doubao.jpg",       pos: "46% 12%", zoom: 1.22, cli_dispatch: true,  bubbles: { working: "豆包 ACP 全速处理中…", thinking: "豆包正在琢磨…", waiting: "等你回复中～", review: "搞定啦，来看看结果吧", stuck: "稍微停顿了一下", error: "豆包执行异常，查看日志", idle: "豆包已接入 · 随时可派单" } },
 };
 const DEFAULT_STUDIO_ORDER = ["antigravity", "codex", "claude", "deepseek", "codebuddy", "doubao"];
 // 由 /api/agents/catalog 派生；内置 6 个只作首帧占位，
@@ -3239,7 +3251,9 @@ function renderAgents(a, opts) {
 
 /* ---------- MCP 星轨链接拓扑 + 实时消息流 ---------- */
 const MSG_ST = { queued: "待领", delivered: "已送达", replied: "已回复", expired: "过期", refused: "拒绝" };
-const LIVE_MSG_WINDOW_SEC = 90;
+const LIVE_MSG_WINDOW_SEC = 30;
+// 待领消息（queued）在星轨上维持橙色高频高亮的最长时长；超时后退回静态待机，仅保留角标与一键签收入口。
+const QUEUED_ORBIT_HIGHLIGHT_SEC = 180;
 // 消息流固定展示行数。改这里时同步调整 .mcp-feed 的高度相关样式（见 CSS 注释）。
 const FEED_ROWS = 2;
 let mcpClientsSnap = [];
@@ -3247,6 +3261,34 @@ let msgSessionsSnap = [];
 let lastMessagesSnap = null;
 let hoveredMsgId = null;
 let lastOrbitKey = "";
+let orbitExpireTimer = 0;
+let orbitExpireAt = 0;
+
+function scheduleOrbitExpiry(model) {
+  const nowSec = Date.now() / 1000;
+  let nextExpireSec = Infinity;
+  for (const r of model.activeRoutes) {
+    if (r.ts > 0) {
+      const win = r.queued ? QUEUED_ORBIT_HIGHLIGHT_SEC : LIVE_MSG_WINDOW_SEC;
+      const exp = r.ts + win;
+      if (exp > nowSec && exp < nextExpireSec) nextExpireSec = exp;
+    }
+  }
+  if (!Number.isFinite(nextExpireSec)) {
+    if (orbitExpireTimer) { clearTimeout(orbitExpireTimer); orbitExpireTimer = 0; orbitExpireAt = 0; }
+    return;
+  }
+  const targetMs = Math.ceil(nextExpireSec * 1000) + 120;
+  if (orbitExpireTimer && Math.abs(targetMs - orbitExpireAt) < 250) return;
+  if (orbitExpireTimer) clearTimeout(orbitExpireTimer);
+  orbitExpireAt = targetMs;
+  orbitExpireTimer = setTimeout(() => {
+    orbitExpireTimer = 0;
+    orbitExpireAt = 0;
+    if (pageHidden) { orbitDirty = true; return; }
+    renderOrbit();
+  }, Math.max(120, targetMs - Date.now()));
+}
 
 function normClient(cid) {
   if (!cid) return "";
@@ -3258,10 +3300,164 @@ const ORBIT_STARS = Array.from({ length: 28 }, (_, i) => {
   const fx = ((i * 37 + 13) % 97) / 97;
   const fy = ((i * 53 + 29) % 89) / 89;
   const r = i % 5 === 0 ? 1.45 : (i % 2 === 0 ? 1.0 : 0.72);
-  const tw = (3.2 + (i % 7) * 0.65).toFixed(2) + "s";
-  const td = (-((i * 0.47) % 4.2)).toFixed(2) + "s";
-  return { fx: 0.04 + fx * 0.92, fy: 0.08 + fy * 0.84, r, tw, td };
+  const period = +(3.2 + (i % 7) * 0.65).toFixed(2);
+  const phase = +((i * 0.47) % 4.2).toFixed(2);
+  const tw = period.toFixed(2) + "s";
+  const td = (-phase).toFixed(2) + "s";
+  return { fx: 0.04 + fx * 0.92, fy: 0.08 + fy * 0.84, r, period, phase, tw, td };
 });
+
+/* balanced 档局部 30fps Canvas 动效层（rAF 偶数帧对齐 vsync，无抖动）：
+   仅绘制星轨内微星、环绕光点与流动粒子，彻底消除 60fps SVG SMIL 重绘与全屏脏区扩张。 */
+const ORBIT_FX_MIN_MS = 30; // 60Hz 下精准对齐隔帧 30fps，高刷屏下约 30~33fps
+const ORBIT_STAR_COLOR = {
+  dark: "#dceeff",
+  frost: "#1c7ed6",
+  cyber: "#9be3ff",
+  minimal: "#e2f0ff",
+};
+let orbitFxState = null;
+let orbitFxRaf = 0;
+let orbitFxLastTs = 0;
+
+function sampleQuadSegs(segs, u) {
+  if (!segs || !segs.length) return null;
+  if (segs.length === 1) {
+    const s = segs[0];
+    return quadPoint(s.p0, s.cp, s.p1, u);
+  }
+  const scaled = u * segs.length;
+  const idx = Math.min(segs.length - 1, Math.floor(scaled));
+  const localU = scaled - idx;
+  const s = segs[idx];
+  return quadPoint(s.p0, s.cp, s.p1, localU);
+}
+
+function drawOrbitFxFrame() {
+  const st = orbitFxState;
+  const cv = $("orbitFx");
+  if (!st || !cv) return;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return;
+  const PI2 = Math.PI * 2;
+  const tSec = performance.now() * 0.001;
+
+  ctx.setTransform(st.dpr, 0, 0, st.dpr, 0, 0);
+  ctx.clearRect(0, 0, st.W, st.H);
+
+  // 1. 背景 28 颗呼吸微星
+  ctx.fillStyle = st.starColor;
+  for (let i = 0; i < st.stars.length; i++) {
+    const s = st.stars[i];
+    const wave = 0.5 - 0.5 * Math.cos(PI2 * ((tSec + s.phase) / s.period));
+    ctx.globalAlpha = 0.16 + 0.62 * wave;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, PI2);
+    ctx.fill();
+  }
+
+  // 2. 内外双轨环绕光点（双层圆模拟柔光，零模糊滤镜）
+  if (st.linkedCount > 0) {
+    const a1 = Math.PI - PI2 * (tSec / st.innerDur);
+    const x1 = st.cx + st.rx1 * Math.cos(a1);
+    const y1 = st.cy + st.ry1 * Math.sin(a1);
+    ctx.fillStyle = st.hubColor;
+    ctx.globalAlpha = 0.18;
+    ctx.beginPath(); ctx.arc(x1, y1, 4.2, 0, PI2); ctx.fill();
+    ctx.globalAlpha = 0.92;
+    ctx.beginPath(); ctx.arc(x1, y1, 2.2, 0, PI2); ctx.fill();
+
+    const a2 = Math.PI + PI2 * ((tSec + 9) / st.outerDur);
+    const x2 = st.cx + st.rx2 * Math.cos(a2);
+    const y2 = st.cy + st.ry2 * Math.sin(a2);
+    ctx.fillStyle = "#9d8cff";
+    ctx.globalAlpha = 0.15;
+    ctx.beginPath(); ctx.arc(x2, y2, 3.4, 0, PI2); ctx.fill();
+    ctx.fillStyle = "#b9aaff";
+    ctx.globalAlpha = 0.84;
+    ctx.beginPath(); ctx.arc(x2, y2, 1.6, 0, PI2); ctx.fill();
+  }
+
+  // 3. 在线/互通节点连线粒子
+  for (let i = 0; i < st.tethers.length; i++) {
+    const t = st.tethers[i];
+    const u = ((((tSec + t.phase) % t.dur) + t.dur) % t.dur) / t.dur;
+    const pt = quadPoint(t.p0, t.cp, t.p1, u);
+    ctx.fillStyle = t.color;
+    ctx.globalAlpha = 0.82;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 1.9, 0, PI2);
+    ctx.fill();
+  }
+
+  // 4. 活跃互通路由流星光粒
+  for (let i = 0; i < st.routes.length; i++) {
+    const r = st.routes[i];
+    const u1 = ((tSec % r.dur) + r.dur) % r.dur / r.dur;
+    const p1 = sampleQuadSegs(r.segs, u1);
+    if (p1) {
+      ctx.fillStyle = r.cTo;
+      ctx.globalAlpha = 0.22;
+      ctx.beginPath(); ctx.arc(p1.x, p1.y, 5.2, 0, PI2); ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.globalAlpha = 0.92;
+      ctx.beginPath(); ctx.arc(p1.x, p1.y, 2.5, 0, PI2); ctx.fill();
+    }
+    const u2 = (((tSec + r.dur * 0.5) % r.dur) + r.dur) % r.dur / r.dur;
+    const p2 = sampleQuadSegs(r.segs, u2);
+    if (p2) {
+      ctx.fillStyle = r.cFrom;
+      ctx.globalAlpha = 0.82;
+      ctx.beginPath(); ctx.arc(p2.x, p2.y, 2.0, 0, PI2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function orbitFxLoop(now) {
+  orbitFxRaf = 0;
+  if (!orbitFxState || UI_STATE.perf.profile !== "balanced" || pageHidden) return;
+  if (!orbitFxLastTs || (now - orbitFxLastTs) >= ORBIT_FX_MIN_MS) {
+    orbitFxLastTs = now;
+    drawOrbitFxFrame();
+  }
+  orbitFxRaf = requestAnimationFrame(orbitFxLoop);
+}
+
+function syncOrbitFxTimer() {
+  const shouldRun = !!(orbitFxState && UI_STATE.perf.profile === "balanced" && !pageHidden);
+  if (!shouldRun) {
+    if (orbitFxRaf) { cancelAnimationFrame(orbitFxRaf); orbitFxRaf = 0; }
+    orbitFxLastTs = 0;
+    return;
+  }
+  if (!orbitFxRaf) {
+    orbitFxLastTs = 0;
+    orbitFxRaf = requestAnimationFrame(orbitFxLoop);
+  }
+}
+
+function syncOrbitFx(state) {
+  orbitFxState = state;
+  const cv = $("orbitFx");
+  if (!state || !cv) {
+    if (orbitFxRaf) { cancelAnimationFrame(orbitFxRaf); orbitFxRaf = 0; }
+    orbitFxLastTs = 0;
+    if (cv) {
+      const ctx = cv.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+    }
+    return;
+  }
+  const pw = Math.max(1, Math.round(state.W * state.dpr));
+  const ph = Math.max(1, Math.round(state.H * state.dpr));
+  if (cv.width !== pw || cv.height !== ph) {
+    cv.width = pw;
+    cv.height = ph;
+  }
+  drawOrbitFxFrame();
+  syncOrbitFxTimer();
+}
 
 const INNER_ANGLES = {
   1: [180],
@@ -3360,27 +3556,31 @@ function buildOrbitModel() {
   const activeRouteMap = new Map();
   const memoryRouteMap = new Map();
   let hoveredMsg = null;
+  let freshQueuedCount = 0;
 
   allMsgs.forEach((m) => {
     const fc = normClient(m.from_client) || "user";
     const tc = normClient(m.to_client) || "user";
     const ts = Number(m.replied_at || m.delivered_at || m.created_at || m.ts || 0);
+    const isSilentAck = !!m.silent_ack;
     const isQueued = m.state === "queued";
-    const isRecent = ts > 0 && (now - ts) <= LIVE_MSG_WINDOW_SEC;
+    const isFreshQueued = isQueued && (ts <= 0 || (now - ts) <= QUEUED_ORBIT_HIGHLIGHT_SEC);
+    if (isFreshQueued) freshQueuedCount += 1;
+    const isRecent = !isSilentAck && ts > 0 && (now - ts) <= LIVE_MSG_WINDOW_SEC;
     const isHovered = hoveredMsgId && m.id === hoveredMsgId;
     if (isHovered) hoveredMsg = m;
 
     if (fc !== "user") {
       const fn = ensure(fc);
-      if (fn && isQueued) fn.hasQueuedMsg = true;
+      if (fn && isFreshQueued) fn.hasQueuedMsg = true;
     }
     if (tc !== "user") {
       const tn = ensure(tc);
-      if (tn && isQueued) tn.hasQueuedMsg = true;
+      if (tn && isFreshQueued) tn.hasQueuedMsg = true;
     }
 
     const rKey = `${fc}->${tc}`;
-    if (isQueued || isRecent || isHovered) {
+    if (isFreshQueued || isRecent || isHovered) {
       const cur = activeRouteMap.get(rKey) || {
         key: rKey,
         from: fc,
@@ -3393,7 +3593,7 @@ function buildOrbitModel() {
         ts,
       };
       cur.count += 1;
-      if (isQueued) cur.queued = true;
+      if (isFreshQueued) cur.queued = true;
       if (isHovered) {
         cur.spotlight = true;
         cur.preview = m.preview || cur.preview;
@@ -3450,7 +3650,7 @@ function buildOrbitModel() {
   const linkedCount = capped.filter((n) => n.tier !== "observed").length;
   const onlineCount = Math.max(regTotal, capped.filter((n) => n.tier === "online" || n.tier === "exchanging").length);
   const liveActiveRoutes = activeRoutes.filter((r) => !r.spotlight || r.queued || (now - r.ts) <= LIVE_MSG_WINDOW_SEC);
-  const isLiveExchanging = queuedTotal > 0 || liveActiveRoutes.length > 0;
+  const isLiveExchanging = freshQueuedCount > 0 || liveActiveRoutes.length > 0;
 
   return {
     nodes: capped,
@@ -3458,6 +3658,7 @@ function buildOrbitModel() {
     memoryRoutes,
     hoveredMsg,
     queuedTotal,
+    freshQueuedCount,
     linkedCount,
     onlineCount,
     isLiveExchanging,
@@ -3473,47 +3674,66 @@ function renderOrbit(force = false) {
 
   const model = buildOrbitModel();
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const profile = UI_STATE.perf.profile;
+  const high = profile === "high";
+  const eco = profile === "eco";
+  const balanced = !high && !eco;
+  const glow = high ? ' filter="url(#orbitGlow)"' : "";
+  const motion = (path, dur, begin = "0s") =>
+    `<animateMotion dur="${dur}" begin="${begin}" repeatCount="indefinite" path="${path}"/>`;
   const key = [
-    W, H, theme, hoveredMsgId || "",
-    model.queuedTotal, model.linkedCount, model.onlineCount, model.isLiveExchanging ? 1 : 0,
+    W, H, theme, profile, hoveredMsgId || "",
+    model.queuedTotal, model.freshQueuedCount, model.linkedCount, model.onlineCount, model.isLiveExchanging ? 1 : 0,
     model.nodes.map((n) => `${n.id}:${n.tier}:${n.working}:${n.activeSessions}:${n.unread}:${n.hasQueuedMsg ? 1 : 0}`).join(","),
     model.activeRoutes.map((r) => `${r.key}:${r.queued ? 1 : 0}:${r.spotlight ? 1 : 0}:${r.count}`).join(","),
     model.memoryRoutes.map((r) => r.key).join(","),
   ].join("|");
 
-  // 头部状态胶囊随时保持最新文字
+  // 头部状态胶囊随时保持最新文字（有待领消息时支持点击一键签收）
   const pill = $("mcpFlowPill");
   const pillTxt = $("mcpFlowTxt");
-  if (model.queuedTotal > 0) {
-    pill.className = "mcp-flow-pill queued";
+  if (model.freshQueuedCount > 0) {
+    pill.className = "mcp-flow-pill queued clickable";
     pillTxt.textContent = `正在互通 · ${model.queuedTotal} 条待领`;
+    pill.title = "点击一键签收全部待领消息";
   } else if (model.isLiveExchanging) {
-    pill.className = "mcp-flow-pill active";
-    pillTxt.textContent = "正在互通消息";
+    pill.className = "mcp-flow-pill active" + (model.queuedTotal > 0 ? " clickable" : "");
+    pillTxt.textContent = model.queuedTotal > 0 ? `正在互通 · ${model.queuedTotal} 未领` : "正在互通消息";
+    pill.title = model.queuedTotal > 0 ? "点击一键签收全部未领消息" : "";
+  } else if (model.queuedTotal > 0) {
+    pill.className = "mcp-flow-pill stale-queued clickable";
+    pillTxt.textContent = `待机 · ${model.queuedTotal} 条未领`;
+    pill.title = "已超 3 分钟自动降级待机 · 点击一键签收全部未领消息";
   } else if (model.linkedCount > 0) {
     pill.className = "mcp-flow-pill linked";
     pillTxt.textContent = "星轨已联通 · 待机";
+    pill.title = "";
   } else {
     pill.className = "mcp-flow-pill";
     pillTxt.textContent = "待接入 MCP";
+    pill.title = "";
   }
   const onlineParts = [`${model.linkedCount} 已接入`];
   if (model.onlineCount > 0) onlineParts.push(`${model.onlineCount} 在线`);
   if (model.queuedTotal > 0) onlineParts.push(`${model.queuedTotal} 待领`);
   $("mcpOnlineTxt").textContent = onlineParts.join(" · ");
 
+  scheduleOrbitExpiry(model);
   if (!force && key === lastOrbitKey) return;
   lastOrbitKey = key;
 
-  stage.classList.toggle("is-active", model.isLiveExchanging && model.queuedTotal === 0);
-  stage.classList.toggle("is-queued", model.queuedTotal > 0);
+  stage.classList.toggle("is-active", model.isLiveExchanging && model.freshQueuedCount === 0);
+  stage.classList.toggle("is-queued", model.freshQueuedCount > 0);
 
   const cx = W / 2;
   const cy = H / 2 + 2;
   const maxRy2 = Math.max(46, (H - 68) / 2);
   const ry2 = Math.min(maxRy2, 86);
   const ry1 = Math.max(34, Math.min(ry2 * 0.68, 60));
-  const rx2 = Math.min(W * 0.435, 450);
+  // 名字胶囊的半宽要先给外环让位，否则最外侧节点（±38°/±142°）会顶出 stage。
+  // 宽 8 字 + 3 字状态约 57px，这里取最坏情况统一收缩，保持椭圆不被强行拉扁。
+  const labelGutter = Math.min(64, Math.max(24, W * 0.085));
+  const rx2 = Math.max(60, Math.min(W * 0.435, W / 2 - labelGutter, 450));
   const rx1 = Math.min(W * 0.285, 292);
 
   // 内环放联通节点（最多 6 个），其余与未接入节点放外环
@@ -3525,17 +3745,36 @@ function renderOrbit(force = false) {
   const posMap = new Map();
   posMap.set("user", { x: cx, y: cy, color: "#5cb8ff", label: "中枢" });
 
+  // 节点用 translate(-50%,-50%) 居中，名字胶囊最宽可比 orb 宽一倍多。
+  // 窄视口下最外侧角度（±38°/±142°）会把节点顶到 stage 边缘被 overflow:hidden 裁掉，
+  // 这里按「每个节点自己标签的半宽」收紧可落位区间，保证 orb 与名字都完整可见。
+  // 宽度按字号估算（名字 10.5px、状态 9px、胶囊内边距+描边约 22px），
+  // 不依赖 DOM 测量，避免与同一帧里画到 SVG 的星轨连线位置产生偏差。
+  const labelHalf = (n) => {
+    const nameLen = (n.label || "").length;
+    const stLen = 3; // 已接入 / 未接入 / 互通中 / 待领，最长 3 字
+    return Math.max(20, (nameLen * 11 + stLen * 9 + 22) / 2);
+  };
+  const clampNode = (n) => {
+    const padX = Math.min(labelHalf(n) + 2, Math.max(20, W / 2 - 6));
+    const padTop = 20;
+    const padBottom = 18;
+    n.x = Math.min(Math.max(n.x, padX), Math.max(padX, W - padX));
+    n.y = Math.min(Math.max(n.y, padTop), Math.max(padTop, H - padBottom));
+    return n;
+  };
+
   const innerAngles = INNER_ANGLES[innerNodes.length] || INNER_ANGLES[6];
   innerNodes.forEach((n, idx) => {
     const p = orbitPoint(cx, cy, rx1, ry1, innerAngles[idx]);
     n.x = p.x; n.y = p.y; n.ring = 1;
-    posMap.set(n.id, n);
+    posMap.set(n.id, clampNode(n));
   });
 
   outerNodes.forEach((n, idx) => {
     const p = orbitPoint(cx, cy, rx2, ry2, OUTER_ANGLES_POOL[idx]);
     n.x = p.x; n.y = p.y; n.ring = 2;
-    posMap.set(n.id, n);
+    posMap.set(n.id, clampNode(n));
   });
 
   const placedNodes = innerNodes.concat(outerNodes);
@@ -3548,11 +3787,13 @@ function renderOrbit(force = false) {
     hlNodes.add(normClient(model.hoveredMsg.to_client));
   }
 
-  let defs = `
+  let defs = high ? `
     <filter id="orbitGlow" x="-40%" y="-40%" width="180%" height="180%">
       <feGaussianBlur stdDeviation="3.2" result="blur"/>
       <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
+  ` : "";
+  defs += `
     <radialGradient id="hubHaloGrad" cx="50%" cy="50%" r="50%">
       <stop offset="0%" stop-color="${hubColor}" stop-opacity="${model.isLiveExchanging ? ".38" : ".22"}"/>
       <stop offset="65%" stop-color="${hubColor}" stop-opacity=".06"/>
@@ -3565,22 +3806,21 @@ function renderOrbit(force = false) {
     </linearGradient>
   `;
 
-  // 1. 背景微星
-  const starsHtml = ORBIT_STARS.map((s) =>
+  // 1. 背景微星（balanced 档由局部 30fps Canvas 绘制，SVG 层彻底静态化）
+  const starsHtml = balanced ? "" : ORBIT_STARS.map((s) =>
     `<circle class="orbit-star" cx="${(s.fx * W).toFixed(1)}" cy="${(s.fy * H).toFixed(1)}" r="${s.r}" style="--tw:${s.tw};--td:${s.td}"/>`
   ).join("");
 
   // 2. 多层星轨椭圆 + 倾斜装饰星轨 + 环绕光点
   const innerTrackPath = `M ${(cx - rx1).toFixed(1)} ${cy.toFixed(1)} A ${rx1.toFixed(1)} ${ry1.toFixed(1)} 0 1 0 ${(cx + rx1).toFixed(1)} ${cy.toFixed(1)} A ${rx1.toFixed(1)} ${ry1.toFixed(1)} 0 1 0 ${(cx - rx1).toFixed(1)} ${cy.toFixed(1)}`;
   const outerTrackPath = `M ${(cx - rx2).toFixed(1)} ${cy.toFixed(1)} A ${rx2.toFixed(1)} ${ry2.toFixed(1)} 0 1 1 ${(cx + rx2).toFixed(1)} ${cy.toFixed(1)} A ${rx2.toFixed(1)} ${ry2.toFixed(1)} 0 1 1 ${(cx - rx2).toFixed(1)} ${cy.toFixed(1)}`;
-  const ambientMotes = model.linkedCount > 0 ? `
-    <circle r="2.2" fill="${hubColor}" opacity=".85" filter="url(#orbitGlow)">
-      <animateMotion dur="${model.isLiveExchanging ? "11s" : "22s"}" repeatCount="indefinite" path="${innerTrackPath}"/>
-    </circle>
-    <circle r="1.6" fill="#9d8cff" opacity=".68">
-      <animateMotion dur="${model.isLiveExchanging ? "16s" : "30s"}" begin="-9s" repeatCount="indefinite" path="${outerTrackPath}"/>
-    </circle>
+  const ambientMotes = model.linkedCount > 0 && high ? `
+    <circle r="2.2" fill="${hubColor}" opacity=".85"${glow}>${motion(innerTrackPath, model.isLiveExchanging ? "11s" : "22s")}</circle>
+    <circle r="1.6" fill="#9d8cff" opacity=".68">${motion(outerTrackPath, model.isLiveExchanging ? "16s" : "30s", "-9s")}</circle>
   ` : "";
+
+  const fxTethers = [];
+  const fxRoutes = [];
 
   const ringsHtml = `
     <ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(rx2 * 0.94).toFixed(1)}" ry="${(ry1 * 0.88).toFixed(1)}"
@@ -3622,12 +3862,21 @@ function renderOrbit(force = false) {
     const sw = n.tier === "exchanging" ? 2.0 : (n.tier === "online" ? 1.55 : 1.15);
     tethersHtml += `<path d="${d}" fill="none" stroke="url(#${gid})" stroke-width="${sw}" stroke-linecap="round"/>`;
 
-    if (n.tier === "online" || n.tier === "exchanging") {
-      const dur = n.tier === "exchanging" ? "2.6s" : "4.2s";
-      const beg = (-((idx * 0.7) % 3.2)).toFixed(2) + "s";
-      tethersHtml += `<circle r="1.9" fill="${n.color}" opacity=".82">
-        <animateMotion dur="${dur}" begin="${beg}" repeatCount="indefinite" path="${d}"/>
-      </circle>`;
+    if (!eco && (n.tier === "online" || n.tier === "exchanging")) {
+      const durNum = n.tier === "exchanging" ? 2.6 : 4.2;
+      const phaseNum = (idx * 0.7) % 3.2;
+      if (high) {
+        tethersHtml += `<circle r="1.9" fill="${n.color}" opacity=".82">${motion(d, durNum + "s", (-phaseNum).toFixed(2) + "s")}</circle>`;
+      } else {
+        fxTethers.push({
+          p0: { x: n.x, y: n.y },
+          cp: { x: cpx, y: cpy },
+          p1: { x: cx, y: cy },
+          color: n.color,
+          dur: durNum,
+          phase: phaseNum,
+        });
+      }
     }
   });
 
@@ -3656,6 +3905,7 @@ function renderOrbit(force = false) {
     let d = "";
     let midPt = { x: cx, y: cy };
     let angleDeg = 0;
+    let routeSegs = null;
 
     if (r.from === r.to && r.from !== "user") {
       // 同类客户端多会话互发：绕过中枢的星轨回环
@@ -3668,6 +3918,10 @@ function renderOrbit(force = false) {
       const cp2y = (pA.y + cy) / 2 - ny * 42;
       d = `M ${pA.x.toFixed(1)} ${pA.y.toFixed(1)} Q ${cp1x.toFixed(1)} ${cp1y.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)} Q ${cp2x.toFixed(1)} ${cp2y.toFixed(1)} ${pA.x.toFixed(1)} ${pA.y.toFixed(1)}`;
       midPt = { x: cx, y: cy };
+      routeSegs = [
+        { p0: { x: pA.x, y: pA.y }, cp: { x: cp1x, y: cp1y }, p1: { x: cx, y: cy } },
+        { p0: { x: cx, y: cy }, cp: { x: cp2x, y: cp2y }, p1: { x: pA.x, y: pA.y } },
+      ];
     } else {
       const dx = pB.x - pA.x, dy = pB.y - pA.y;
       const len = Math.hypot(dx, dy) || 1;
@@ -3693,6 +3947,7 @@ function renderOrbit(force = false) {
       const pt2 = quadPoint(pA, cp, pB, 0.56);
       midPt = pt1;
       angleDeg = (Math.atan2(pt2.y - pt1.y, pt2.x - pt1.x) * 180) / Math.PI;
+      routeSegs = [{ p0: { x: pA.x, y: pA.y }, cp, p1: { x: pB.x, y: pB.y } }];
     }
 
     defs += `<linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="${pA.x.toFixed(1)}" y1="${pA.y.toFixed(1)}" x2="${pB.x.toFixed(1)}" y2="${pB.y.toFixed(1)}">
@@ -3700,32 +3955,37 @@ function renderOrbit(force = false) {
       <stop offset="100%" stop-color="${cTo}"/>
     </linearGradient>`;
 
-    const dur = r.queued ? "1.45s" : "1.85s";
+    const durNum = r.queued ? 1.45 : 1.85;
+    const dur = durNum + "s";
     const arrowHtml = r.from !== r.to ? `
       <path d="M -4 -3.2 L 3.8 0 L -4 3.2" fill="none" stroke="${cTo}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"
-        transform="translate(${midPt.x.toFixed(1)} ${midPt.y.toFixed(1)}) rotate(${angleDeg.toFixed(1)})" filter="url(#orbitGlow)"/>
+        transform="translate(${midPt.x.toFixed(1)} ${midPt.y.toFixed(1)}) rotate(${angleDeg.toFixed(1)})"${glow}/>
     ` : "";
+    const routeParticles = high ? `
+      <circle r="5.2" fill="${cTo}" opacity=".32"${glow}>${motion(d, dur)}</circle>
+      <circle r="2.5" fill="#ffffff"${glow}>${motion(d, dur)}</circle>
+      <circle r="2.0" fill="${cFrom}" opacity=".85">${motion(d, dur, `-${(durNum * 0.5).toFixed(2)}s`)}</circle>
+    ` : "";
+    if (balanced && routeSegs) {
+      fxRoutes.push({ segs: routeSegs, cFrom, cTo, dur: durNum });
+    }
+    const routeHalo = balanced
+      ? `<path d="${d}" fill="none" stroke="url(#${gid})" stroke-width="9" stroke-linecap="round" opacity=".12"/>`
+      : "";
 
     activeRoutesHtml += `
-      <path d="${d}" fill="none" stroke="url(#${gid})" stroke-width="5.5" stroke-linecap="round" opacity=".34" filter="url(#orbitGlow)"/>
+      ${routeHalo}
+      <path d="${d}" fill="none" stroke="url(#${gid})" stroke-width="${high ? "5.5" : "2"}" stroke-linecap="round"${high ? ' opacity=".34"' : ""}${high ? ' filter="url(#orbitGlow)"' : ""}/>
       <path d="${d}" fill="none" stroke="url(#${gid})" stroke-width="2" stroke-linecap="round" class="orbit-flow-dash"/>
       ${arrowHtml}
-      <circle r="5.2" fill="${cTo}" opacity=".32" filter="url(#orbitGlow)">
-        <animateMotion dur="${dur}" repeatCount="indefinite" path="${d}"/>
-      </circle>
-      <circle r="2.5" fill="#ffffff" filter="url(#orbitGlow)">
-        <animateMotion dur="${dur}" repeatCount="indefinite" path="${d}"/>
-      </circle>
-      <circle r="2.0" fill="${cFrom}" opacity=".85">
-        <animateMotion dur="${dur}" begin="-${(parseFloat(dur) * 0.5).toFixed(2)}s" repeatCount="indefinite" path="${d}"/>
-      </circle>
+      ${routeParticles}
     `;
   });
 
   // 6. 中央 MCP 星核
   const hubSubTxt = model.queuedTotal > 0 ? `待领 ×${model.queuedTotal}`
     : (model.isLiveExchanging ? "互通中" : (model.linkedCount > 0 ? "已联通" : "待接入"));
-  const hubWaveHtml = (model.isLiveExchanging || model.hoveredMsg) ? `
+  const hubWaveHtml = (high && (model.isLiveExchanging || model.hoveredMsg)) ? `
     <circle cx="0" cy="0" r="22" fill="none" stroke="${hubColor}" stroke-width="1.5" class="hub-wave"/>
     <circle cx="0" cy="0" r="22" fill="none" stroke="${hubColor}" stroke-width="1.2" class="hub-wave" style="animation-delay:-1.1s"/>
   ` : "";
@@ -3736,9 +3996,9 @@ function renderOrbit(force = false) {
       ${hubWaveHtml}
       <circle cx="0" cy="0" r="29" fill="none" stroke="${hubColor}" stroke-width="1.1"
         stroke-dasharray="14 8 4 8" opacity="${model.isLiveExchanging ? ".82" : ".42"}"
-        class="${model.isLiveExchanging ? "orbit-spin-fast" : "orbit-spin-slow"}"/>
+        class="${high ? (model.isLiveExchanging ? "orbit-spin-fast" : "orbit-spin-slow") : ""}"/>
       <circle cx="0" cy="0" r="24" fill="none" stroke="var(--orbit-ring)" stroke-width="0.9"
-        stroke-dasharray="3 5" opacity=".65" class="orbit-spin-rev"/>
+        stroke-dasharray="3 5" opacity=".65" class="${high ? "orbit-spin-rev" : ""}"/>
       <circle cx="0" cy="0" r="20" fill="var(--orbit-core-bg)" stroke="${hubColor}" stroke-width="${model.isLiveExchanging ? "1.9" : "1.3"}"/>
       <path d="M 0 -10.5 L 2.4 -3.6 L 9.2 -1.2 L 2.4 1.2 L 0 8.1 L -2.4 1.2 L -9.2 -1.2 L -2.4 -3.6 Z"
         fill="${hubColor}" opacity=".92"/>
@@ -3751,6 +4011,36 @@ function renderOrbit(force = false) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   // 星轨整段 SVG 每秒级重建会反复触发滤镜/渐变重算，改为内容不变就不写
   setHTML(svg, `<defs>${defs}</defs>${starsHtml}${ringsHtml}${tethersHtml}${memRoutesHtml}${activeRoutesHtml}${hubHtml}`);
+
+  if (balanced) {
+    syncOrbitFx({
+      W,
+      H,
+      dpr: Math.min(window.devicePixelRatio || 1, 1.5),
+      cx,
+      cy,
+      rx1,
+      ry1,
+      rx2,
+      ry2,
+      hubColor,
+      starColor: ORBIT_STAR_COLOR[theme] || ORBIT_STAR_COLOR.dark,
+      linkedCount: model.linkedCount,
+      innerDur: model.isLiveExchanging ? 11 : 22,
+      outerDur: model.isLiveExchanging ? 16 : 30,
+      stars: ORBIT_STARS.map((s) => ({
+        x: s.fx * W,
+        y: s.fy * H,
+        r: s.r,
+        period: s.period,
+        phase: s.phase,
+      })),
+      tethers: fxTethers,
+      routes: fxRoutes,
+    });
+  } else {
+    syncOrbitFx(null);
+  }
 
   // 渲染 HTML 节点徽章层
   const tierTxt = (n) => {
@@ -4760,6 +5050,20 @@ function bindEvents() {
   };
   $("btnMcp").addEventListener("click", openMcp);
   $("btnMcpInline").addEventListener("click", openMcp);
+  let ackingAll = false;
+  $("mcpFlowPill").addEventListener("click", async () => {
+    if (ackingAll || !(lastMessagesSnap && lastMessagesSnap.queued > 0)) return;
+    ackingAll = true;
+    try {
+      await postJSON("/api/msg/ack", { all: true, silent: true, reason: "用户在仪表盘一键签收" });
+      const snap = await getJSON("/api/msg/history?limit=30");
+      if (snap) renderMessages(snap);
+      refreshMsgSessions();
+    } catch (_) {
+    } finally {
+      ackingAll = false;
+    }
+  });
 
   // 设置中心 + 模块布局编辑
   $("btnSettings").addEventListener("click", () => {
@@ -4774,7 +5078,7 @@ function bindEvents() {
   // 星轨节点点击 + 快捷派单弹层 + 消息流悬停回放轨迹
   let dpClient = "codex";
   function selectDispatchClient(cid) {
-    if (!["codex", "claude", "codebuddy", "deepseek"].includes(cid)) cid = "codex";
+    if (!["codex", "claude", "codebuddy", "deepseek", "doubao"].includes(cid)) cid = "codex";
     dpClient = cid;
     const ch = avatarInfoOf(cid) || DEFAULT_AVATAR_ROSTER[cid];
     $("dpAv").style.setProperty("--c-brand", ch.accent || "#5cb8ff");
@@ -4784,7 +5088,12 @@ function bindEvents() {
     $("dpName").textContent = ch.name;
     $("dpRole").textContent = ch.role;
     $("dpRole").style.setProperty("--c-brand", ch.accent || "#5cb8ff");
-    $("dpEffortRow").style.display = cid === "codex" ? "flex" : "none";
+    const hasEffort = (cid === "codex" || cid === "doubao");
+    $("dpEffortRow").style.display = hasEffort ? "flex" : "none";
+    if (hasEffort && $("dpEffortLabel")) {
+      $("dpEffortLabel").textContent = cid === "doubao" ? "豆包推理档位：" : "Codex 推理档位：";
+      if (cid === "doubao" && $("dpEffort").value === "low") $("dpEffort").value = "medium";
+    }
     document.querySelectorAll("#dpChips .dp-chip").forEach((el) => {
       el.classList.toggle("on", el.dataset.dpCid === cid);
     });
@@ -4811,7 +5120,7 @@ function bindEvents() {
     $("dpHint").textContent = `正在通过 ${dpClient} CLI 自动唤醒…`;
     try {
       const payload = { client: dpClient, text, is_user: true, wait_sec: 0 };
-      if (dpClient === "codex") payload.effort = $("dpEffort").value || "low";
+      if (dpClient === "codex" || dpClient === "doubao") payload.effort = $("dpEffort").value || (dpClient === "doubao" ? "medium" : "low");
       const res = await postJSON("/api/msg/start", payload);
       if (res && res.delivered) {
         $("dpInput").value = "";
