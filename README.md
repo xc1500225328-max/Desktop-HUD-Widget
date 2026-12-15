@@ -142,7 +142,7 @@ git push origin v1.1.0     # 触发构建，约 1 分钟出包
 
 打开全屏仪表盘右上角 **「⚡ Agent MCP 一键接入」**（或在桌面小组件上点 `⚡` / 右键菜单选 **「一键管理 Agent MCP…」**）：
 
-- 自动检测本机已安装的 13 个客户端（**Claude Code、Antigravity、Codex、DeepSeek Harness (DSH)**、Cursor、WorkBuddy、TRAE、TRAE CN、Kimi Code、ZCode、Qoder、Pi、OpenCode）；
+- 自动检测本机已安装的 15 个客户端（**Claude Code、Antigravity、Codex、CodeBuddy Code、DeepSeek Harness (DSH)、豆包 CLI (ACP)**、Cursor、WorkBuddy、TRAE、TRAE CN、Kimi Code、ZCode、Qoder、Pi、OpenCode）；
 - 显示每个客户端是否已接入，点 **「一键添加 MCP」/「移除 MCP」** 自动安全写入配置（写前自动生成 `.desktop-dashboard.bak` 备份，采用原子替换，保留你原有的其他 MCP 服务器）；
 - 同时提供 **Claude Code 自动领信 Stop Hook** 的一键开启/关闭开关。
 
