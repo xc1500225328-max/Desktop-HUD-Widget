@@ -22,7 +22,55 @@ import urllib.parse
 import urllib.request
 import uuid
 
-DEFAULT_API = os.environ.get("DESKTOP_DASHBOARD_API", "http://127.0.0.1:8765").rstrip("/")
+DEFAULT_PORT = 8765
+BRIDGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _read_server_port():
+    """读取 server.py 落盘的实跑端口。
+
+    server.py 在配置端口被占用时会自动回退（例如 8765 被别的程序占了改跑 8767），
+    真实端口写在同目录的 server.port 里。桥接若写死 8765 就会永久连不上，
+    进而让 list_sessions / 跨 Agent 消息 / 星轨全部失效。
+    """
+    try:
+        with open(os.path.join(BRIDGE_DIR, "server.port"), "r", encoding="utf-8") as f:
+            port = int(f.read().strip())
+        if 1 <= port <= 65535:
+            return port
+    except Exception:
+        pass
+    return None
+
+
+def _read_config_port():
+    """退回 config.json 里配置的端口。"""
+    try:
+        with open(os.path.join(BRIDGE_DIR, "config.json"), "r", encoding="utf-8-sig") as f:
+            port = int(json.load(f).get("port") or 0)
+        if 1 <= port <= 65535:
+            return port
+    except Exception:
+        pass
+    return None
+
+
+def resolve_api(override=None):
+    """端点解析顺序：显式参数 > 环境变量 > server.port > config.json > 8765。"""
+    for cand in (override, os.environ.get("DESKTOP_DASHBOARD_API")):
+        text = str(cand or "").strip()
+        if text:
+            return text.rstrip("/"), "explicit"
+    port = _read_server_port()
+    if port:
+        return f"http://127.0.0.1:{port}", "server.port"
+    port = _read_config_port()
+    if port:
+        return f"http://127.0.0.1:{port}", "config.json"
+    return f"http://127.0.0.1:{DEFAULT_PORT}", "default"
+
+
+DEFAULT_API = resolve_api()[0]
 PROTOCOL_VERSION = "2024-11-05"
 
 # 明确禁用系统代理，防止 127.0.0.1 被系统代理拦截
@@ -30,12 +78,36 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class BridgeState:
-    def __init__(self, api, default_client=None, default_session=None):
+    def __init__(self, api, default_client=None, default_session=None, pinned=False):
         self.api = api.rstrip("/")
+        # pinned=True 表示端点由用户显式指定（--api / 环境变量），不再自动重定位
+        self.pinned = pinned
         self.registered_id = default_session
         self.registered_client = default_client
 
+    def _relocate(self):
+        """仪表重启后端口可能变化，按 server.port 重新定位一次端点。
+
+        MCP 桥接进程常驻在 Agent 一侧，仪表换端口重启后它会一直连着旧端口，
+        表现为「所有工具都超时」。这里在连接失败时重新读取真实端口并改址重试。
+        """
+        if self.pinned:
+            return False
+        api, source = resolve_api(None)
+        if source == "explicit" or api == self.api:
+            return False
+        self.api = api
+        return True
+
     def http_json(self, method, path, body=None, timeout=15.0):
+        for attempt in (0, 1):
+            res = self._http_once(method, path, body, timeout)
+            # 连接失败（status 0）才尝试重定位，业务错误原样返回
+            if res[0] != 0 or attempt == 1 or not self._relocate():
+                return res
+        return res
+
+    def _http_once(self, method, path, body=None, timeout=15.0):
         url = self.api + path
         data = None
         headers = {"Accept": "application/json"}
@@ -448,13 +520,17 @@ def write_rpc(obj):
 
 def main():
     ap = argparse.ArgumentParser(description="桌面仪表 MCP 互通桥接服务")
-    ap.add_argument("--api", default=DEFAULT_API, help="桌面仪表服务地址")
+    ap.add_argument("--api", default=None,
+                    help="桌面仪表服务地址（留空则自动读取 server.port / config.json）")
     ap.add_argument("--client", default=os.environ.get("DESKTOP_DASHBOARD_CLIENT") or None,
                     help="可选：默认客户端标识（claude/antigravity/codex/deepseek 等）")
     ap.add_argument("--session", default=None, help="可选：默认会话 ID")
     args = ap.parse_args()
 
-    state = BridgeState(args.api, default_client=args.client, default_session=args.session)
+    api, _source = resolve_api(args.api)
+    # 只有用户显式给了 --api 或环境变量时才锁定端点，否则允许运行期跟随 server.port
+    pinned = bool(str(args.api or "").strip() or os.environ.get("DESKTOP_DASHBOARD_API", "").strip())
+    state = BridgeState(api, default_client=args.client, default_session=args.session, pinned=pinned)
 
     for raw_line in sys.stdin.buffer:
         line = raw_line.decode("utf-8", "replace").strip()

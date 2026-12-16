@@ -3469,6 +3469,13 @@ const INNER_ANGLES = {
 };
 const OUTER_ANGLES_POOL = [-142, -38, 38, 142, 180, 0, -100, 100];
 
+// 星轨槽位固定顺序：只由客户端 id 决定，不受消息/在线状态影响。
+// 未列出的客户端会按 id 字典序追加到末尾，因此新增客户端不会挤动已有节点。
+const STABLE_SLOT_ORDER = [
+  "deepseek", "doubao", "codex", "claude",
+  "codebuddy", "antigravity", "cursor", "trae", "wb",
+];
+
 function orbitPoint(cx, cy, rx, ry, deg) {
   const rad = (deg * Math.PI) / 180;
   return { x: cx + rx * Math.cos(rad), y: cy + ry * Math.sin(rad) };
@@ -3736,9 +3743,20 @@ function renderOrbit(force = false) {
   const rx2 = Math.max(60, Math.min(W * 0.435, W / 2 - labelGutter, 450));
   const rx1 = Math.min(W * 0.285, 292);
 
-  // 内环放联通节点（最多 6 个），其余与未接入节点放外环
-  const linkedAll = model.nodes.filter((n) => n.tier !== "observed");
-  const observedAll = model.nodes.filter((n) => n.tier === "observed");
+  // 内环放联通节点（最多 6 个），其余与未接入节点放外环。
+  //
+  // 槽位稳定性：节点坐标一旦随 rank（有无消息、是否在线、会话数）重排，
+  // 每来一条消息整个星图就会重排一次，视觉上「agent 位置不断变化」。
+  // 这里改为按 STABLE_SLOT_ORDER 里写死的顺序分配槽位——该顺序只取决于
+  // 客户端 id，与任何瞬时状态无关；新客户端一律追加在末尾按 id 字典序，
+  // 已有客户端的位置因此永不改变。
+  const stableKey = (n) => {
+    const preset = STABLE_SLOT_ORDER.indexOf(n.id);
+    return preset >= 0 ? preset : STABLE_SLOT_ORDER.length;
+  };
+  const bySlot = (a, b) => (stableKey(a) - stableKey(b)) || a.id.localeCompare(b.id);
+  const linkedAll = model.nodes.filter((n) => n.tier !== "observed").sort(bySlot);
+  const observedAll = model.nodes.filter((n) => n.tier === "observed").sort(bySlot);
   const innerNodes = linkedAll.slice(0, 6);
   const outerNodes = linkedAll.slice(6).concat(observedAll).slice(0, OUTER_ANGLES_POOL.length);
 
@@ -3928,19 +3946,66 @@ function renderOrbit(force = false) {
       const nx = -dy / len, ny = dx / len;
       const hasRev = routeSet.has(`${r.to}->${r.from}`);
       const mx = (pA.x + pB.x) / 2, my = (pA.y + pB.y) / 2;
-      const nearHub = Math.hypot(mx - cx, my - cy) < 58;
-      let bend = nearHub ? Math.min(76, Math.max(58, len * 0.22)) : Math.min(54, Math.max(24, len * 0.17));
-      let dir = 1;
-      if (hasRev) {
-        dir = 1; // 反向路径 (nx, ny) 自动取反，两条弧天然对称分开
-        if (nearHub && ny > 0) bend = Math.min(88, bend + 14);
-      } else {
-        // 单向弧若穿过中枢上方优先向上弯，避免遮挡中枢文字
-        dir = ny < 0 ? 1 : -1;
+
+      // 二次贝塞尔顶点在 t=.5 处，偏移 mid 恰好 bend/2。
+      // 用它判断弧线是否压进中枢星核（光晕半径 54px），这是「双线在中间
+      // 星星处重叠」的真正来源：向中枢一侧弯的那条弧顶点只离开中心十几像素，
+      // 直接盖在星核与它的光晕上。
+      const HUB_CLEAR = 62;
+      const apexOf = (sgn, b) => ({
+        x: mx + nx * b * sgn * 0.5,
+        y: my + ny * b * sgn * 0.5,
+      });
+      const apexDist = (sgn, b) => {
+        const a = apexOf(sgn, b);
+        return Math.hypot(a.x - cx, a.y - cy);
+      };
+
+      // 弯曲量按「沿法线可用空间」定档：顶点不能顶出 stage 上下沿，
+      // 也不能压到星核。先算两侧各自能容纳的最大 bend，再取较大的一侧。
+      const roomOf = (sgn) => {
+        const vy = ny * sgn * 0.5;
+        const vx = nx * sgn * 0.5;
+        let lim = 200;
+        if (Math.abs(vy) > 1e-6) {
+          lim = Math.min(
+            lim,
+            vy > 0 ? (H - 16 - my) / vy : (16 - my) / vy
+          );
+        }
+        if (Math.abs(vx) > 1e-6) {
+          lim = Math.min(
+            lim,
+            vx > 0 ? (W - 16 - mx) / vx : (16 - mx) / vx
+          );
+        }
+        return Math.max(0, lim);
+      };
+
+      // 从「舒适档」起算，放不下就收；两侧取能放得更开的那侧。
+      const baseBend = Math.min(46, Math.max(22, len * 0.16));
+      const sgnUp = apexDist(1, baseBend) >= apexDist(-1, baseBend) ? 1 : -1;
+      const room = roomOf(sgnUp);
+      let bend = Math.min(baseBend, room);
+      if (bend < 14) bend = Math.max(10, room);
+
+      // 顶点必须离星核光晕一段距离，不够就在可用空间内继续外扩。
+      for (let guard = 0; guard < 16 && apexDist(sgnUp, bend) < HUB_CLEAR && bend + 6 <= room; guard += 1) {
+        bend += 6;
       }
+      const sgn = sgnUp;
+
+      // 双向互通：两条弧同侧嵌套、弯曲量拉开足够距离即可清晰分离，
+      // 不再让其中一条绕到星核下方与之重叠。按 key 字典序定谁在外侧，
+      // 结果与渲染顺序无关，永远稳定。外扩量受可用空间约束。
+      if (hasRev && r.key > `${r.to}->${r.from}`) {
+        bend = Math.min(room, Math.max(bend + 22, bend * 1.6));
+      }
+
+      const apex = apexOf(sgn, bend);
       const cp = {
-        x: mx + nx * bend * dir,
-        y: Math.max(14, Math.min(H - 14, my + ny * bend * dir)),
+        x: apex.x,
+        y: Math.max(14, Math.min(H - 14, apex.y)),
       };
       d = `M ${pA.x.toFixed(1)} ${pA.y.toFixed(1)} Q ${cp.x.toFixed(1)} ${cp.y.toFixed(1)} ${pB.x.toFixed(1)} ${pB.y.toFixed(1)}`;
       const pt1 = quadPoint(pA, cp, pB, 0.48);

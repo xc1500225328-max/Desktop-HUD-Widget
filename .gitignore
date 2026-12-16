@@ -18,6 +18,9 @@ ui_state.json
 sounds/prefs.json
 .perf-reports/
 
+# MCP 互通投递队列（含真实消息正文与会话 ID，不应入库）
+channels/
+
 # 开发过程备份快照
 .backup-*/
 
