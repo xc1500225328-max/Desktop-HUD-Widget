@@ -377,10 +377,13 @@ class DeliveryAdapter:
         if session.get("source") == "custom":
             return True, "http_inbox", "自定义脚本可通过 /api/msg/inbox 或 SSE 收信"
         if session.get("source") == "doubao":
+            # 注意：agent 模式会话（桌面版与 CLI 都是）id 形如 doubao:<session>:<agent>，
+            # 含两个冒号，不能按冒号数量判定来源——旧逻辑会把它们全误判成桌面端对话。
+            # 只有 IndexedDB 抓来的普通对话才是 doubao:chat:<cid>，那类确实无法注入。
             sid = str(session.get("id") or "")
-            if sid.startswith("doubao:chat:") or sid.count(":") >= 2:
+            if sid.startswith("doubao:chat:"):
                 return False, "manual", "豆包桌面端对话不支持外部注入（可使用 dispatch_task 唤醒豆包 CLI）"
-            return None, "mcp_inbox", "豆包 CLI 会话可通过 MCP 收件箱互通或由 dispatch_task 唤醒"
+            return None, "mcp_inbox", "豆包 agent 会话可通过 MCP 收件箱互通或由 dispatch_task 唤醒"
         if allow_active and self.supports_active_delivery():
             return self.active_reachability(session)
         return None, "mcp_inbox", "待接收方通过 MCP check_inbox 领信（启用主动投递后可自动唤醒）"

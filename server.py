@@ -236,6 +236,48 @@ def _expand_home(text):
     return s
 
 
+def doubao_session_roots(local=None):
+    """豆包会话根目录候选表（只含真实存在的）。
+
+    桌面版与 CLI 是两套互不相干的存储：
+      - 桌面版：%LOCALAPPDATA%\\Doubao\\User Data\\Default\\.doubao\\...
+      - CLI   ：%LOCALAPPDATA%\\doubao_cli\\...
+    两者目录结构一致（<session>/agents/<agent>/system/trajectory.jsonl），
+    因此交给同一套解析器处理即可。
+    """
+    local = local or os.environ.get("LOCALAPPDATA", "")
+    if not local:
+        return []
+    local_p = Path(local)
+    candidates = [
+        # 桌面版（历史默认位置）
+        local_p / "Doubao" / "User Data" / "Default" / ".doubao"
+        / "agent_mode" / "workspace" / ".sessions",
+        # 豆包 CLI
+        local_p / "doubao_cli" / "agent_mode" / "workspace" / ".sessions",
+    ]
+    # CLI 的 agent_mode 下还有一层账号 ID（如 370982222570512）
+    try:
+        for acct in sorted((local_p / "doubao_cli" / "agent_mode").glob("*/workspace/.sessions")):
+            candidates.append(acct)
+    except Exception:
+        pass
+
+    out, seen = [], set()
+    for c in candidates:
+        try:
+            if not c.is_dir():
+                continue
+            key = str(c).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(c)
+        except Exception:
+            continue
+    return out
+
+
 def load_config():
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     if CONFIG_PATH.exists():
@@ -257,10 +299,7 @@ def load_config():
     paths = cfg["paths"]
 
     if not paths.get("doubao_sessions") and local:
-        paths["doubao_sessions"] = str(
-            Path(local) / "Doubao" / "User Data" / "Default" / ".doubao"
-            / "agent_mode" / "workspace" / ".sessions"
-        )
+        paths["doubao_sessions"] = str(doubao_session_roots(local)[0])
     if not paths.get("claude_projects"):
         cdir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
         paths["claude_projects"] = str((Path(cdir) if cdir else (home / ".claude")) / "projects")
@@ -2710,31 +2749,67 @@ class AgentCollector:
         item = self._cached_parse(cache_key, sig, build)
         return [item] if item else []
 
+    def _doubao_roots(self):
+        """本次扫描要覆盖的所有豆包会话根目录。
+
+        load_config 会自动把首个候选根填进 doubao_sessions（供设置中心显示），
+        因此不能「配置非空就只认它」——那样 CLI 根永远进不来。
+        判定规则：配置值落在自动发现集合内 = 自动填充，此时扫描全部自动根；
+        配置值不在集合内 = 用户手工指定，只认它。
+        """
+        auto = doubao_session_roots()
+        configured = str(self.cfg["paths"].get("doubao_sessions") or "").strip()
+        if configured:
+            try:
+                configured_key = str(Path(configured).resolve()).lower()
+            except Exception:
+                configured_key = configured.lower()
+            auto_keys = set()
+            for p in auto:
+                try:
+                    auto_keys.add(str(p.resolve()).lower())
+                except Exception:
+                    auto_keys.add(str(p).lower())
+            if configured_key not in auto_keys:
+                # 用户手工覆盖：只扫这一个
+                p = Path(configured)
+                if p.is_dir():
+                    return [p]
+        if auto:
+            return auto
+        p = Path(configured)
+        return [p] if str(p) and p.is_dir() else []
+
     def _scan_doubao(self):
         out = self._scan_doubao_chat_ldb()
-        root = Path(self.cfg["paths"].get("doubao_sessions") or "")
-        if not root.is_dir():
-            return out
-        try:
-            sessions = sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
-        except Exception:
-            return out
-        for sess in sessions[:40]:
-            adir = sess / "agents"
-            if not adir.is_dir():
-                continue
+        seen_ids = set()
+        for root in self._doubao_roots():
             try:
-                agents = list(adir.iterdir())
+                sessions = sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
             except Exception:
                 continue
-            for ag in agents:
-                if not ag.is_dir():
+            for sess in sessions[:40]:
+                adir = sess / "agents"
+                if not adir.is_dir():
                     continue
                 try:
-                    info = self._doubao_agent(sess.name, ag)
+                    agents = list(adir.iterdir())
                 except Exception:
-                    info = None
-                if info:
+                    continue
+                for ag in agents:
+                    if not ag.is_dir():
+                        continue
+                    try:
+                        info = self._doubao_agent(sess.name, ag)
+                    except Exception:
+                        info = None
+                    if not info:
+                        continue
+                    # 桌面版与 CLI 可能撞同名 session/agent，去重保留先到的一条
+                    key = (info.get("id"), str(ag).lower())
+                    if key in seen_ids:
+                        continue
+                    seen_ids.add(key)
                     out.append(info)
         return out
 
