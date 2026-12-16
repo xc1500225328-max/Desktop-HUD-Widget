@@ -14,9 +14,66 @@
 
 | 编号 | 日期 | 摘要 | 涉及文件 |
 | --- | --- | --- | --- |
+| #004 | 2026-12-16 13:43 | 合并 PR #1 并发布 v1.5.3 | `CHANGELOG.md`、`.gitignore` 等 6 文件 |
 | #003 | 2026-12-16 13:35 | 星轨节点位置固定槽位 + 弧线绕开星核 | `portrait.html` |
 | #002 | 2026-12-16 12:50 | 豆包 CLI 会话扫描补充 CLI 根 + MCP 端口自动解析 | `server.py`、`mcp_bridge.py`、`agent_bus.py` |
 | #001 | 2026-12-16 13:35 | 建立本变更记录机制 | `CHANGELOG.md` |
+
+---
+
+## #004 · 2026-12-16 13:43 · 合并 PR #1 并发布 v1.5.3
+
+**涉及文件**：`.gitignore`、`CHANGELOG.md`、`agent_bus.py`、`mcp_bridge.py`、`portrait.html`、`server.py`
+
+### 做了什么
+
+把 #002、#003 两个改动打成一个变更请求，走完「分支 → PR → 合并 → 打 tag → 自动发布」的完整流程。
+
+### 流程与结果
+
+| 步骤 | 结果 |
+| --- | --- |
+| 分支 | `fix/orbit-stable-slots-and-hub-clearance` |
+| 提交 | `846fe06`，6 文件 +491/−41 |
+| PR | [#1](https://github.com/xc1500225328-max/Desktop-HUD-Widget/pull/1) → 已合并，merge commit `63bd6d6` |
+| Tag | `v1.5.3`（annotated，指向 `63bd6d6`） |
+| 构建 | GitHub Actions run `49728532395`，51 秒成功 |
+| Release | [桌面仪表 便携版 v1.5.3](https://github.com/xc1500225328-max/Desktop-HUD-Widget/releases/tag/v1.5.3) |
+
+产物：`DesktopHUD-Portable.exe`，18,259,279 字节（约 18.26 MB），sha256 `079740bff090b3852049be5a0d4da3a3523fb49a85aa61fb27b98ca1908d6e89`。
+
+### 版本号选择
+
+定为 `v1.5.3` 而非 minor/major：本次是两处 bug 修复，无破坏性变更，符合项目既有的 patch 递增惯例（`v1.2.0→v1.2.1→v1.2.2`、`v1.3.0→v1.3.1`）。
+
+### 发布链路（备忘）
+
+`.github/workflows/build-portable.yml` 第 4-7 行：**推送 `v*` tag 会自动触发构建并创建 Release**，不是只构建不出包。
+
+```yaml
+on:
+  push:
+    tags:
+      - 'v*'
+```
+
+想只构建、不出正式 Release，要用 `workflow_dispatch` 手动触发（`release` 输入默认 `false`）。
+
+因此发版前必须确认：**tag 要打在 main 的 HEAD 上，且 PR 已合并**，否则发布出去的便携版会基于未合并代码。
+
+### 处理过的一个细节
+
+`channels/` 目录被加入 `.gitignore` 并排除在提交外——它是 MCP 投递队列，内含真实消息正文与会话 ID：
+
+```json
+{"text": "[桌面仪表 · from doubao · 豆包 CLI · ...]OK", "session_id": "..."}
+```
+
+属运行时数据，不应进版本库。
+
+### 遗留
+
+`avatars/portrait_gpt.webp`（237 KB）未提交：全仓搜索 `.py`/`.html`/`.cs` 无任何代码引用它，且与本批改动无关，待确认用途后再决定是否单独提交。
 
 ---
 
@@ -226,3 +283,16 @@ if (hasRev && r.key > `${r.to}->${r.from}`) {
 - **星轨不亮 ≠ 渲染故障**：星轨靠总线消息画连线，消息必须经 `agent_bus.start_session()`（即 `dispatch_task`）才写入。直接拉起 `doubao.exe` 等 CLI 进程会绕过总线，星轨必然空白，此时 `/api/msg/history` 里也不会有对应记录。
 - 快速自查：`Invoke-RestMethod 'http://127.0.0.1:<port>/api/msg/history'`，看 `from_client`/`to_client` 是否有目标客户端。
 - 服务实跑端口写在 `server.port`，不一定等于 8765（可能被其他程序占用而回退）。
+- 改了 `portrait.html` 后，**必须让挂件重载界面**（右键 →「↻ 重新加载界面」或托盘菜单同项）才生效；服务端会立刻返回新内容，但挂件进程内存里仍是旧页面。
+- 星轨槽位顺序改动的入口是 `STABLE_SLOT_ORDER`（`portrait.html`，紧邻 `OUTER_ANGLES_POOL`）。想让某个 agent 换位置，改这个数组即可，**不要**去动 `rank` 排序——那个排序服务于其他用途，拿它定坐标正是 #003 修掉的 bug。
+
+## 发布记录
+
+| 版本 | 日期 | 内容 | Release |
+| --- | --- | --- | --- |
+| v1.5.3 | 2026-12-16 | 星轨位置稳定 + 弧线绕开星核；豆包 CLI 会话扫描；MCP 端口自动解析 | [链接](https://github.com/xc1500225328-max/Desktop-HUD-Widget/releases/tag/v1.5.3) |
+| v1.5.2 | 2026-12-15 | 重置打包产物完整性级别，避免 WebView2 0x800700AA | — |
+| v1.5.1 | 2026-12-15 | 宿主改用优雅退出，避免强杀损坏 WebView2 数据目录 | — |
+
+**当前线上版本**：`v1.5.3`（tag 指向 `63bd6d6`）。
+
