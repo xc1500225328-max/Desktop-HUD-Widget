@@ -14,10 +14,75 @@
 
 | 编号 | 日期 | 摘要 | 涉及文件 |
 | --- | --- | --- | --- |
+| #005 | 2026-12-17 11:20 | 修复「未协同也播报」：协作态改由真实跨 Agent 消息驱动 | `portrait.html`、`tools/test-voice-coop.js` |
 | #004 | 2026-12-16 13:43 | 合并 PR #1 并发布 v1.5.3 | `CHANGELOG.md`、`.gitignore` 等 6 文件 |
 | #003 | 2026-12-16 13:35 | 星轨节点位置固定槽位 + 弧线绕开星核 | `portrait.html` |
 | #002 | 2026-12-16 12:50 | 豆包 CLI 会话扫描补充 CLI 根 + MCP 端口自动解析 | `server.py`、`mcp_bridge.py`、`agent_bus.py` |
 | #001 | 2026-12-16 13:35 | 建立本变更记录机制 | `CHANGELOG.md` |
+
+---
+
+## #005 · 2026-12-17 11:20 · 修复「没协同也播报」
+
+**涉及文件**：`portrait.html`、`tools/test-voice-coop.js`（新增）
+
+### 现象
+
+开关是 `coop · 仅协作事件播报`，用户并没有做多 Agent 协同（只是分别在不同窗口跟不同 Agent 对话），仍然会触发语音播报，而且一旦响过就长时间停不下来。
+
+### 根因
+
+「协作态」被实现成了「并发态」：
+
+| 位置 | 原逻辑 | 问题 |
+| --- | --- | --- |
+| `observe()` | `if (workingClients.size >= 2) enterCoop(...)` | 只要两个不同客户端**同时**处于 working/thinking 就点亮协作态，与是否互相发消息无关 |
+| `observe()` 首屏 | `if (!primed && workingClients.size >= 2) enterCoop(...)` | 刷新页面瞬间撞上两个客户端在跑就开局点灯 |
+| `maybeExitCoop()` | `if (participants >= 2 \|\| coopClients.size > 0) return;` | 退出条件几乎不成立 |
+| `observe()` 末尾 | 每轮用 `liveClients` 全量回填 `coopClients` | `isLive()` 含 `waiting`/`stuck`，按 `ended_minutes: 30` 可让协作态吊住半小时 |
+
+用户只要有过一次并发、或一条跨客户端消息，之后 30 分钟内任意会话跳变都会发声。
+
+### 改法
+
+| 改动 | 说明 |
+| --- | --- |
+| 删除「≥2 客户端并行」进入判据 | 进入只认真实跨 Agent 消息；并发不再等于协作 |
+| `enterCoop(reason, clients)` | 只把消息的 `from`/`to` 双方加入 `coopClients` 白名单 |
+| `speak()` 增加白名单校验 | `mode === "coop"` 时，未参与本次协作的客户端一律静音 |
+| 退出改为固定窗口 | 记录 `lastCrossAt`，最后一次协作后静置 `IDLE_EXIT_MS`（30s）即 `exitCoopNow()` 清空白名单 |
+| 首屏 priming 不点灯 | 历史快照只建基线 |
+| `observeMessages` 过滤 `to === "user"` | Agent 回信给用户不算协作（原来只挡了 `from === "user"`） |
+| 清理死代码 | 移除 `participants` / `isWorking()` / `isLive()` |
+
+### 验证
+
+新增 `tools/test-voice-coop.js`，用 `vm` 抽出 `VoiceAgents` 模块并在假 Audio 环境下跑回归，`node tools/test-voice-coop.js` 结果 9/9 通过：
+
+| 用例 | 结果 |
+| --- | --- |
+| 单个 Agent 反复工作/完成 | 静音，`coop=false` |
+| 两个客户端并行但无协作消息 | **静音（本次修复核心）** |
+| 真实跨 Agent 派单 | 点亮协作态，`from` 播 dispatch、`to` 播 receive |
+| 协作参与者完成 | 播 complete |
+| 未参与协作的客户端在协作窗口内 | 静音 |
+| `Agent → user` 回信 | 不算协作、不播报 |
+| `user → Agent` 派单 | 不算协作、不播报 |
+| `always` 模式 | 不受白名单限制，照常全量播报 |
+
+同时 `node --check` 校验 `portrait.html` 内联脚本语法通过。
+
+### 协作语义（2026-12-17 确认，用户拍板）
+
+协作态只由**两个 Agent 之间**的消息点亮，与用户本人是否派单无关：
+
+| 场景 | `from_client` | 是否播报 |
+| --- | --- | --- |
+| Agent 用 MCP 给别的 CLI 派单（如 DSH → Claude） | 发起方 Agent（`deepseek`） | ✅ 双方进白名单，dispatch/receive/complete 都响 |
+| 用户在仪表盘点派单（`dispatch_task` 无 caller） | `user`（`agent_bus.py:1580` 写死） | ❌ 静音 |
+| Agent 干完回话给用户 | `user` 为接收方 | ❌ 静音 |
+
+关键区分：`dispatch_task` 的 `caller` 是否为空（`mcp_bridge.py:486` 透传）。Agent 经 MCP 调用时 `detect_caller` 会从环境变量或 `_meta` 认出身份，因此走真实身份分支；用户手动点单没有 caller，退化为 `user`。用户明确选择「保持现状，只有 Agent 之间互发才响」，故 `observeMessages` 里的 `from === "user"` / `to === "user"` 两道过滤保持不变。
 
 ---
 
