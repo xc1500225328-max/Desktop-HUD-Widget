@@ -4417,9 +4417,8 @@ const VoiceAgents = (() => {
   let primed = false;            // 是否已吃进首屏 agent 快照
   let primedMsg = false;         // 是否已吃进首屏消息快照（两者独立，防止互相顶掉闸门）
   let coop = false;              // 当前是否协作态
-  let participants = 0;          // 去重后的活跃客户端数（与进入判据同单位）
-  // 收尾延续：本次协作中实际参与过的客户端。主控派完单转 idle 后，
-  // 只要这些客户端还有人在跑，就不能退回静音态，否则会漏播完成音。
+  // 本次协作中真正参与过跨 Agent 消息的客户端（进入时的 from/to 双方）。
+  // 播报白名单就用它：只有真参与过协作的客户端发声，别的会话一律静音。
   let coopClients = new Set();
   let idleTimer = 0;
   let prevStatus = new Map();    // agent id -> 上一次状态
@@ -4443,47 +4442,42 @@ const VoiceAgents = (() => {
   function isCoopClient(client) {
     return COOP_CLIENTS.includes(norm(client));
   }
-  function isWorking(st) {
-    // thinking 同属"正在干活"：思考中也要让星轨/协作态亮起
-    return st === "working" || st === "thinking";
-  }
-  function isLive(st) {
-    return st === "working" || st === "thinking" || st === "waiting" || st === "stuck";
-  }
 
-  /* ---- 协作态维护 ---- */
-  // active：本轮快照里处于活跃里程碑的客户端集合（用于收尾延续）
-  function enterCoop(reason, activeClients) {
+  /* ---- 协作态维护 ----
+   * 进入只看「真实的跨 Agent 消息」：谁给谁发过消息，谁才算协作参与者。
+   * 曾经用「≥2 个客户端同时在 working」当进入条件，结果用户只是分别跟两个
+   * Agent 各聊各的、彼此没有任何派单，也会被判定成协作态并全程播报。
+   * 并发不等于协作，这个判据已彻底移除。
+   */
+  let lastCrossAt = 0;           // 最近一条真实跨 Agent 消息的时间戳
+
+  function enterCoop(reason, clients) {
+    lastCrossAt = now();
+    if (clients) for (const c of clients) if (c) coopClients.add(norm(c));
     if (!coop) {
       coop = true;
-      coopClients = new Set();
-      hint("协作态 · " + (reason || "多 Agent 在线"));
+      hint("协作态 · " + (reason || "跨 Agent 派单"));
     }
-    // 记住本次协作参与过的客户端（收敛动作统一放在 observe 末尾，避免两处打架）
-    if (activeClients) for (const c of activeClients) coopClients.add(c);
-    // 注意：这里只在「确实处于协作维持条件」时才撤销退场计时。
-    // 早前无条件 clearTimeout，导致每轮 observe 都把 30s 静置计时清零，
-    // 计时器永远走不完 → 协作态永远退不出去。
-    if (participants >= 2 || coopClients.size > 0) {
-      if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
-    }
+    // 有新协作事件就撤销退场计时，等最后一次协作后静置 IDLE_EXIT_MS 才退
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
   }
   function maybeExitCoop() {
-    if (!coop) return;
-    // 维持条件：仍有 ≥2 个活跃客户端，或本次协作中记住的成员还有人在跑
-    if (participants >= 2 || coopClients.size > 0) {
-      if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
-      return;
-    }
-    if (idleTimer) return;
+    if (!coop || idleTimer) return;
+    const remain = IDLE_EXIT_MS - (now() - lastCrossAt);
+    if (remain <= 0) { exitCoopNow(); return; }
     idleTimer = setTimeout(() => {
       idleTimer = 0;
-      // 静置 30s 后复查：条件仍不满足才真正退回静音态
-      if (participants < 2 && coopClients.size === 0 && coop) {
-        coop = false;
-        hint("单 Agent 静音态");
-      }
-    }, IDLE_EXIT_MS);
+      if (!coop) return;
+      // 复查：静置期间没有再发生跨 Agent 协作才真正退回静音态
+      if (now() - lastCrossAt >= IDLE_EXIT_MS) exitCoopNow();
+      else maybeExitCoop();
+    }, remain);
+  }
+  function exitCoopNow() {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
+    coop = false;
+    coopClients = new Set();
+    hint("单 Agent 静音态");
   }
 
   /* ---- 事件播报 ---- */
@@ -4497,7 +4491,10 @@ const VoiceAgents = (() => {
     if (mode === "off") return;
     if (mode === "coop" && !coop) return;
     if (!isCoopClient(client)) return;
-    if (!cooldownOk(norm(client) + "|" + action)) return;
+    // 协作态下也只让「真参与过本次协作」的客户端发声。
+    const key = norm(client);
+    if (mode === "coop" && coopClients.size && !coopClients.has(key)) return;
+    if (!cooldownOk(key + "|" + action)) return;
     const urls = pickUrls(norm(client), action);
     if (!urls.length) return; // 空槽位静默，不阻断其它事件
     enqueue({ urls, action, client: norm(client), ts: now() }, opts || {});
@@ -4626,38 +4623,25 @@ const VoiceAgents = (() => {
     const list = (snap && (snap.agents || snap)) || [];
     if (!Array.isArray(list)) return;
 
-    // 统计不同客户端中处于 working 的数量
-    const workingClients = new Set();
-    // 与进入判据同单位：去重后的「活跃客户端」，用于协作态退出判定。
-    // 不能用会话数——本机 DSH 有 20 个会话，任一 working 就会让协作态永远退不出去。
-    const liveClients = new Set();
-    let live = 0;
     const cur = new Map();
     for (const a of list) {
       const id = a && a.id;
       if (!id) continue;
       const st = a.status || "";
       cur.set(id, { st, src: a.source, fin: !!a.just_finished, name: a.name });
-      if (isLive(st)) live++;
-      if (isWorking(st) && isCoopClient(a.source)) workingClients.add(norm(a.source));
-      if (isLive(st) && isCoopClient(a.source)) liveClients.add(norm(a.source));
     }
 
-    // 首屏快照：只建基线、不播报历史，但协作态要照常建立。
-    // 否则刷新时正好有两个 Agent 在跑，协作态会缺失，后续完成音会被误判成
-    // 单 Agent 而静音（漏播）。
+    // 首屏快照：只建基线、不播报历史。
+    // 并发不再触发协作态，所以这里不需要（也不应该）点灯。
     if (!primed) {
       prevStatus = cur;
-      participants = liveClients.size;
       primed = true;
-      if (workingClients.size >= 2) enterCoop(workingClients.size + " 个客户端并行", liveClients);
       return;
     }
 
-    // 协作态进入判定
-    if (workingClients.size >= 2) enterCoop(workingClients.size + " 个客户端并行", liveClients);
-
-    // 状态跳变 -> 里程碑事件
+    // 状态跳变 -> 里程碑事件。
+    // 是否发声由 speak() 判定：协作态 + 该客户端确实参与过本次跨 Agent 协作。
+    // 单个 Agent 自说自话、或两个互不相干的会话并行，都不会响。
     for (const [id, c] of cur) {
       const p = prevStatus.get(id);
       if (!p) continue; // 新出现的会话不打冷启动噪音
@@ -4680,16 +4664,6 @@ const VoiceAgents = (() => {
     }
 
     prevStatus = cur;
-    participants = liveClients.size;
-    if (coop) {
-      // 收尾延续：持续对齐参与集合——本轮还在跑的客户端加入，
-      // 已经停下的移除。全部停下后集合为空，由 maybeExitCoop 走 30s 静置退场。
-      for (const c of coopClients) {
-        if (!liveClients.has(c)) coopClients.delete(c);
-      }
-      for (const c of liveClients) coopClients.add(c);
-      maybeExitCoop();
-    }
   }
 
   // 只播「足够新」的消息：首屏两条路径的 limit 不同（/api/summary 15 条 vs SSE 30 条），
@@ -4741,13 +4715,18 @@ const VoiceAgents = (() => {
       // 就给接收方播"接收任务"音，还会把协作态开关打开、连带放大后续完成音。
       // 这里直接跳过：不播报，也不参与协作态进入判定。
       if (from === "user") continue;
+      // to 为 user 是 Agent 回信给用户，不是 Agent 之间的协作，同样不算。
+      if (to === "user") continue;
       const cross = from && to && from !== to;
-      if (cross) enterCoop("跨客户端派单");
-      // 只播跨客户端派单：发出方 dispatch，接收方 receive
-      if (!cross) continue;
-      speak(from, "dispatch");
-      speak(to, "receive");
+      // 这是唯一能点亮协作态的入口：真实发生在两个 Agent 之间的消息，
+      // 且双方都进入本次协作的播报白名单。
+      if (cross) {
+        enterCoop("跨 Agent 派单 · " + from + " → " + to, [from, to]);
+        speak(from, "dispatch");
+        speak(to, "receive");
+      }
     }
+    maybeExitCoop();
   }
 
   /* ---- 语音包目录 ---- */
