@@ -11,7 +11,7 @@
       "avatar": "antigravity.webp",
       "pos": "50% 10%",
       "zoom": 1.28,
-      "cli_dispatch": false,
+      "cli_dispatch": true,
       "bubbles": {
         "working": "星轨调度全速运转中…",
         "waiting": "等待你的下一步指示",

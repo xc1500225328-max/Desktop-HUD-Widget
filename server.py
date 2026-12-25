@@ -218,6 +218,7 @@ DEFAULT_CONFIG = {
         "codebuddy_projects": "",
         "codex_sessions": "",
         "antigravity_home": "",
+        "orca_agy_sessions": "",
         "dsh_sessions": "",
     },
     "messaging": DEFAULT_MESSAGING_CONFIG,
@@ -275,6 +276,80 @@ def doubao_session_roots(local=None):
             out.append(c)
         except Exception:
             continue
+    return out
+
+
+def _orca_agy_sessions_root(cfg=None):
+    """定位 Orca 托管的 Antigravity 会话根目录（支持 config.paths.orca_agy_sessions 覆盖）。"""
+    configured = ""
+    if isinstance(cfg, dict):
+        configured = _expand_home((cfg.get("paths") or {}).get("orca_agy_sessions") or "").strip()
+    if configured:
+        return Path(configured)
+    home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else (home / "AppData" / "Roaming")
+        return base / "orca" / "agy-sessions"
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "orca" / "agy-sessions"
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg else (home / ".config")
+    return base / "orca" / "agy-sessions"
+
+
+def antigravity_brain_roots(cfg=None):
+    """Antigravity brain 目录候选表，返回 [(brain_dir: Path, surface: str), ...]。
+
+    覆盖两类运行形态：
+      1. 原生安装：antigravity_home 下的 antigravity (Desktop) / antigravity-ide (IDE) / antigravity-cli (CLI)
+      2. Orca 托管：%APPDATA%\\orca\\agy-sessions\\<hash>\\brain（或 paths.orca_agy_sessions 指定目录）
+    """
+    paths = (cfg.get("paths") or {}) if isinstance(cfg, dict) else {}
+    gem_home_raw = _expand_home(paths.get("antigravity_home") or "").strip()
+    if not gem_home_raw:
+        gem_env = os.environ.get("GEMINI_CLI_HOME", "").strip()
+        home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+        gem_home_raw = str(Path(gem_env) if gem_env else (home / ".gemini"))
+
+    raw_candidates = []
+    gem_home = Path(gem_home_raw)
+    if gem_home.is_dir():
+        for sub, surface in (
+            ("antigravity", "Desktop"),
+            ("antigravity-ide", "IDE"),
+            ("antigravity-cli", "CLI"),
+        ):
+            raw_candidates.append((gem_home / sub / "brain", surface))
+
+    orca_root = _orca_agy_sessions_root(cfg)
+    if orca_root.is_dir():
+        direct_brain = orca_root / "brain"
+        if direct_brain.is_dir():
+            raw_candidates.append((direct_brain, "Orca"))
+        try:
+            with os.scandir(orca_root) as it:
+                for entry in it:
+                    if not entry.is_dir():
+                        continue
+                    b = Path(entry.path) / "brain"
+                    if b.is_dir():
+                        raw_candidates.append((b, "Orca"))
+        except Exception:
+            pass
+
+    out, seen = [], set()
+    for brain_dir, surface in raw_candidates:
+        try:
+            if not brain_dir.is_dir():
+                continue
+            key = str(brain_dir.resolve()).lower()
+        except Exception:
+            key = str(brain_dir).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((brain_dir, surface))
     return out
 
 
@@ -992,11 +1067,10 @@ def _friendly_tools(names):
 
 
 def _clean_ag_user_content(raw):
-    """提取 Antigravity `<USER_REQUEST>` 内的用户原文，去除附加元数据标签。"""
+    """提取 Antigravity `<USER_REQUEST>` 内的用户原文，去除附加元数据与 Orca 系统模板壳。"""
     s = str(raw or "")
     if "<USER_REQUEST>" in s and "</USER_REQUEST>" in s:
-        inner = s.split("<USER_REQUEST>", 1)[1].split("</USER_REQUEST>", 1)[0]
-        return inner.strip()
+        s = s.split("<USER_REQUEST>", 1)[1].split("</USER_REQUEST>", 1)[0]
     for open_tag, close_tag in (
         ("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"),
         ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>"),
@@ -1008,7 +1082,48 @@ def _clean_ag_user_content(raw):
             if b < 0:
                 break
             s = s[:a] + s[b + len(close_tag):]
-    return s.strip()
+    s = s.strip()
+    if not s:
+        return ""
+
+    # 1) Orca dispatched worker 模板：正文在 === TASK === 之后
+    if "=== TASK ===" in s:
+        task_body = s.split("=== TASK ===", 1)[1].strip()
+        if task_body:
+            return task_body
+
+    # 2) Orca 首轮引导模板：[Orca: you are in your first run...]
+    if s.startswith("[Orca: you are in your first run"):
+        paras = [p.strip() for p in re.split(r"\n\s*\n", s) if p.strip()]
+        kept = []
+        for p in paras:
+            if p.startswith(("[Orca", "## ", "- ", "Orca: you were just created")):
+                continue
+            kept.append(p)
+        return "\n".join(kept).strip()
+
+    # 3) Orca 规则更新包：[Orca rules update...]
+    if s.startswith("[Orca rules update"):
+        # 若末尾包含编排邮件 Subject，提取 Subject 作为可读标题；纯规则更新返回空以继续找真实用户输入
+        m_subj = re.search(r"(?m)^Subject:\s*(.+)$", s)
+        if m_subj:
+            return m_subj.group(1).strip()
+        return ""
+
+    # 4) 其他 [Orca: ...] 通知/信封前缀
+    if s.startswith("[Orca:"):
+        m_subj = re.search(r"(?m)^Subject:\s*(.+)$", s)
+        if m_subj:
+            return m_subj.group(1).strip()
+        lines = []
+        for ln in s.splitlines():
+            st_ln = ln.strip()
+            if not st_ln or st_ln.startswith(("[Orca:", "────", "───")):
+                continue
+            lines.append(st_ln)
+        return " ".join(lines).strip()
+
+    return s
 
 
 # 可选 zstd 解压支持（Python 3.14 内置 compression.zstd 或第三方 zstandard）
@@ -2528,6 +2643,7 @@ class AgentCollector:
         self._reports = {}
         self._generic_warned = set()   # 已记录过 WARN 的自定义 Agent id，避免刷屏
         self._dsh_cache = None         # dsh 会话候选目录缓存（见 _dsh_candidates）
+        self._ag_dir_cache = None      # Antigravity 多根会话目录列表缓存
 
     # ---------- 通用文件读工具 ----------
     @staticmethod
@@ -3227,13 +3343,27 @@ class AgentCollector:
                 return None
 
             title, cwd = "", ""
-            for raw in self._head_lines(transcript, 40):
+            full_tp = conv_dir / ".system_generated" / "logs" / "transcript_full.jsonl"
+            for idx, raw in enumerate(self._head_lines(transcript, 40)):
                 try:
                     obj = json.loads(raw.decode("utf-8", "ignore"))
                 except Exception:
                     continue
                 if obj.get("type") == "USER_INPUT" and obj.get("source") != "SYSTEM" and not title:
-                    cand = clean_text(_clean_ag_user_content(obj.get("content") or obj.get("text") or ""))
+                    raw_c = obj.get("content") or obj.get("text") or ""
+                    # Orca dispatched worker 的前置引导约 3KB，compact transcript.jsonl 会截断 content 导致看不到 === TASK ===；
+                    # 仅在此场景下按同索引补读 transcript_full.jsonl 对应行提取真实任务标题。
+                    trunc = obj.get("truncated_fields") or []
+                    if ("content" in trunc and "You are working inside Orca" in str(raw_c)
+                            and "=== TASK ===" not in str(raw_c) and full_tp.exists()):
+                        try:
+                            full_lines = self._head_lines(full_tp, idx + 1)
+                            if len(full_lines) > idx:
+                                full_obj = json.loads(full_lines[idx].decode("utf-8", "ignore"))
+                                raw_c = full_obj.get("content") or full_obj.get("text") or raw_c
+                        except Exception:
+                            pass
+                    cand = clean_text(_clean_ag_user_content(raw_c))
                     if cand:
                         title = cand
                 if not cwd:
@@ -3262,6 +3392,9 @@ class AgentCollector:
                 elif ltype == "GENERIC":
                     # 工具刚刚返回结果，模型还在继续推理下一步
                     in_progress = True
+                elif ltype == "SYSTEM_MESSAGE":
+                    # Orca 编排通知 / 后台任务完成消息到达，模型正在准备响应
+                    in_progress = True
                 elif ltype in ("PLANNER_RESPONSE", "MODEL_RESPONSE", "ASSISTANT", "assistant"):
                     if isinstance(lcalls, list) and lcalls:
                         in_progress = True
@@ -3277,8 +3410,19 @@ class AgentCollector:
                 if ts and ts > last_ts:
                     last_ts = ts
                 otype = str(obj.get("type") or "")
-                # 跳过原始工具输出（GENERIC: "Created At: ..."），避免把终端日志当成实时状态
+                # 跳过原始工具输出（GENERIC: "Created At: ..."）与系统模板消息，避免原始壳文本污染实时状态
                 if otype == "GENERIC":
+                    continue
+                if otype == "SYSTEM_MESSAGE":
+                    if obj is latest_obj and not last_action:
+                        raw_sys = str(obj.get("content") or "")
+                        if "Task id" in raw_sys or "finished with result" in raw_sys:
+                            last_action = "后台任务完成，继续推理…"
+                        elif "orca" in raw_sys.lower() or "orchestration" in raw_sys.lower():
+                            last_action = "收到 Orca 编排消息，正在处理…"
+                        else:
+                            last_action = "收到系统消息，正在处理…"
+                        break
                     continue
                 calls = obj.get("tool_calls") or []
                 if isinstance(calls, list) and calls:
@@ -3290,7 +3434,7 @@ class AgentCollector:
                             waiting = True
                         break
                 txt = clean_text(_clean_ag_user_content(obj.get("content") or obj.get("text") or ""), 44)
-                if txt:
+                if txt and txt != "NO_REPLY":
                     if otype == "USER_INPUT":
                         last_action = "新请求：" + txt
                     else:
@@ -3303,6 +3447,7 @@ class AgentCollector:
             return {
                 "id": f"antigravity:{conv_id}",
                 "source": "antigravity",
+                "surface": surface,
                 "session": conv_id,
                 "name": Path(cwd).name if cwd else name,
                 "title": title or conv_id[:16],
@@ -3321,35 +3466,49 @@ class AgentCollector:
 
         return self._cached_parse(cache_key, sig, build)
 
-    def _scan_antigravity(self):
-        gem_home = Path(self.cfg["paths"].get("antigravity_home") or "")
-        if not gem_home.is_dir():
+    def _antigravity_candidates(self):
+        """枚举多根目录下的 Antigravity 会话目录（带目录级 mtime 轻量缓存，仍对 transcript.jsonl 实测 mtime）。"""
+        roots = antigravity_brain_roots(self.cfg)
+        if not roots:
             return []
+        orca_root = _orca_agy_sessions_root(self.cfg)
+        dir_sig = [
+            (str(orca_root), self._dir_mtime(orca_root)),
+        ]
+        for brain, surface in roots:
+            dir_sig.append((str(brain), surface, self._dir_mtime(brain)))
+        sig_key = tuple(dir_sig)
+
+        if self._ag_dir_cache and self._ag_dir_cache.get("key") == sig_key:
+            entries = self._ag_dir_cache["entries"]
+        else:
+            entries = []
+            for brain, surface in roots:
+                try:
+                    with os.scandir(brain) as it:
+                        for entry in it:
+                            if not entry.is_dir() or entry.name == "tempmediaStorage":
+                                continue
+                            tp = os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl")
+                            entries.append((tp, Path(entry.path), surface))
+                except Exception:
+                    continue
+            self._ag_dir_cache = {"key": sig_key, "entries": entries}
+
         candidates = []
-        for sub, surface in (
-            ("antigravity", "Desktop"),
-            ("antigravity-ide", "IDE"),
-            ("antigravity-cli", "CLI"),
-        ):
-            brain = gem_home / sub / "brain"
-            if not brain.is_dir():
-                continue
+        for tp, conv_path, surface in entries:
+            # Windows NTFS 修改深层 transcript.jsonl 不会更新顶层会话目录 mtime，
+            # 必须直接按 transcript.jsonl 的 mtime 排序，否则续聊历史会话会被截断丢弃。
             try:
-                with os.scandir(brain) as it:
-                    for entry in it:
-                        if not entry.is_dir() or entry.name == "tempmediaStorage":
-                            continue
-                        # Windows NTFS 修改深层 transcript.jsonl 不会更新顶层会话目录 mtime，
-                        # 必须直接按 transcript.jsonl 的 mtime 排序，否则续聊历史会话会被截断丢弃。
-                        tp = os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl")
-                        try:
-                            mtime = os.stat(tp).st_mtime
-                        except OSError:
-                            continue
-                        candidates.append((mtime, Path(entry.path), surface))
-            except Exception:
+                mtime = os.stat(tp).st_mtime
+            except OSError:
                 continue
+            candidates.append((mtime, conv_path, surface))
         candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates
+
+    def _scan_antigravity(self):
+        candidates = self._antigravity_candidates()
         out = []
         seen_ids = set()
         for _, d, surface in candidates[:20]:
@@ -5134,6 +5293,17 @@ def _agent_discover_files(paths):
     return False
 
 
+def _agent_cli_dispatch_builtin(aid, ch):
+    """内置 Agent 的 CLI 派单能力：以后端 CliRunnerAdapter 支持且本机可探测到 CLI 为真相源。"""
+    try:
+        from agent_bus import CliRunnerAdapter, _find_cli_exe
+        if aid in CliRunnerAdapter.SUPPORTED:
+            return bool(_find_cli_exe(aid))
+        return False
+    except Exception:
+        return bool(ch.get("cli_dispatch", False))
+
+
 def build_agent_catalog():
     """合并内置 14 项 + ui_state.json.agents.custom，返回契约 §4 的目录结构。
 
@@ -5210,7 +5380,7 @@ def build_agent_catalog():
                 ),
                 "avatar": str(ch.get("avatar") or ""),
                 "voice_ready": _agent_sound_ready(aid),
-                "cli_dispatch": bool(ch.get("cli_dispatch", False)),
+                "cli_dispatch": _agent_cli_dispatch_builtin(aid, ch),
                 "discover": None,
             })
         except Exception as exc:

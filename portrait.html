@@ -1990,6 +1990,7 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
         <button class="tog-btn" id="btnCloseDispatch">✕</button>
       </div>
       <div class="dp-chips" id="dpChips">
+        <button class="dp-chip" data-dp-cid="antigravity" style="--c-brand:#5cb8ff">Antigravity CLI</button>
         <button class="dp-chip on" data-dp-cid="codex" style="--c-brand:#50c896">Codex CLI</button>
         <button class="dp-chip" data-dp-cid="claude" style="--c-brand:#e88c5a">Claude CLI</button>
         <button class="dp-chip" data-dp-cid="codebuddy" style="--c-brand:#60a5fa">CodeBuddy CLI</button>
@@ -2979,7 +2980,7 @@ function iconHtml(src, small = false) {
 /* ---------- 渲染 Agent 看板 + AIROOM 拟人化角色墙 + MCP 实时流 ---------- */
 const STATUS_ZH = { working: "运行中", thinking: "思考中", waiting: "等待回复", stuck: "卡住", error: "异常", lost: "失联", idle: "待命", ended: "已结束", offline: "待机" };
 const DEFAULT_AVATAR_ROSTER = {
-  antigravity: { id: "antigravity", name: "Antigravity", role: "总控指挥官", accent: "#5cb8ff", avatar: "antigravity.webp", pos: "50% 10%", zoom: 1.28, cli_dispatch: false, bubbles: { working: "星轨调度全速运转中…", thinking: "星轨调度推演中…", waiting: "等待你的下一步指示", review: "任务已完成，请验收！", stuck: "检测到阻塞，正在排查", error: "出现异常，需介入处理", idle: "主控在线 · 随时派单" } },
+  antigravity: { id: "antigravity", name: "Antigravity", role: "总控指挥官", accent: "#5cb8ff", avatar: "antigravity.webp", pos: "50% 10%", zoom: 1.28, cli_dispatch: true,  bubbles: { working: "星轨调度全速运转中…", thinking: "星轨调度推演中…", waiting: "等待你的下一步指示", review: "任务已完成，请验收！", stuck: "检测到阻塞，正在排查", error: "出现异常，需介入处理", idle: "主控在线 · 随时派单" } },
   codex:       { id: "codex",       name: "Codex",       role: "极客架构师", accent: "#50c896", avatar: "codex.webp",       pos: "50% 8%",  zoom: 1.28, cli_dispatch: true,  bubbles: { working: "CLI 沙盒高速编码中…", thinking: "Codex 正在梳理方案…", waiting: "等你确认执行方案", review: "代码已交付，来验收！", stuck: "这一步有点卡住了…", error: "执行报错，看看日志", idle: "Codex 待命中 · 随时开干" } },
   claude:      { id: "claude",      name: "Claude",      role: "严谨评审官", accent: "#e88c5a", avatar: "claude.webp",      pos: "50% 6%",  zoom: 1.24, cli_dispatch: true,  bubbles: { working: "深度架构推演与审查中…", thinking: "Claude 正在深度思考…", waiting: "有几处细节想和你确认", review: "评审报告已就绪，请查阅", stuck: "上下文较复杂，正在梳理", error: "遇到限制，请查看反馈", idle: "Claude 待命 · 可随时评审" } },
   deepseek:    { id: "deepseek",    name: "DSH",         role: "深蓝情报员", accent: "#8b92ff", avatar: "deepseek.webp",    pos: "50% 8%",  zoom: 1.26, cli_dispatch: true,  bubbles: { working: "全网情报检索与推理中…", thinking: "DSH 正在检索与推理…", waiting: "收到信件，待你确认", review: "情报已回传，请查收！", stuck: "数据拉取稍慢，再等等", error: "凭据或线路异常，需查看", idle: "DSH 在线 · 随时检索" } },
@@ -3032,13 +3033,18 @@ function applyAgentCatalog(cat) {
           idle: "待命中 · 可随时派单"
         }
       };
-    } else if (a.origin === "custom" && !a.avatar) {
-      // 自定义 Agent 未提供立绘时清空，避免显示成别人的图
-      AVATAR_ROSTER[a.id].avatar = "";
+    } else {
+      // 后端 catalog.cli_dispatch 是真实 CLI 能力的动态真相源，必须覆盖本地静态默认值
+      cur.cli_dispatch = !!a.cli_dispatch;
+      if (a.origin === "custom" && !a.avatar) {
+        // 自定义 Agent 未提供立绘时清空，避免显示成别人的图
+        cur.avatar = "";
+      }
     }
   });
   if (order.length) STUDIO_ORDER = order;
   try { VoiceAgents.registerClients(voiceIds); } catch (_) {}
+  try { if (typeof window.__renderDispatchChips === "function") window.__renderDispatchChips(); } catch (_) {}
 }
 
 /* 拉取 Agent 目录（失败静默，保留内置 6 个） */
@@ -3078,7 +3084,7 @@ async function loadAvatarManifest() {
     const d = await getJSON("/avatars/manifest.json");
     if (d && d.characters && typeof d.characters === "object") {
       AVATAR_ROSTER = Object.assign({}, DEFAULT_AVATAR_ROSTER, d.characters);
-      // 防止 manifest 晚于 catalog 返回时冲掉自定义 Agent
+      // 防止 manifest 晚于 catalog 返回时冲掉自定义 Agent 与后端动态 cli_dispatch
       if (CATALOG_SNAP) applyAgentCatalog(CATALOG_SNAP);
       if (lastAgentsSnap) renderAgents(lastAgentsSnap);
       renderOrbit(true);
@@ -5215,21 +5221,60 @@ function bindEvents() {
 
   // 星轨节点点击 + 快捷派单弹层 + 消息流悬停回放轨迹
   let dpClient = "codex";
+  function dispatchableClients() {
+    const seen = new Set();
+    const out = [];
+    STUDIO_ORDER.forEach((id) => {
+      const ch = avatarInfoOf(id);
+      if (ch && ch.cli_dispatch && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    });
+    Object.keys(AVATAR_ROSTER).forEach((id) => {
+      const ch = AVATAR_ROSTER[id];
+      if (ch && ch.cli_dispatch && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    });
+    return out;
+  }
+  function renderDispatchChips() {
+    const box = $("dpChips");
+    if (!box) return;
+    const list = dispatchableClients();
+    if (!list.length) return;
+    box.innerHTML = list.map((cid) => {
+      const ch = avatarInfoOf(cid) || DEFAULT_AVATAR_ROSTER[cid] || { name: cid };
+      const b = brandOf(cid);
+      const color = ch.accent || b.color || "#5cb8ff";
+      const onCls = cid === dpClient ? " on" : "";
+      return `<button class="dp-chip${onCls}" data-dp-cid="${esc(cid)}" style="--c-brand:${esc(color)}">${esc(ch.name || cid)} CLI</button>`;
+    }).join("");
+  }
+  window.__renderDispatchChips = renderDispatchChips;
   function selectDispatchClient(cid) {
-    if (!["codex", "claude", "codebuddy", "deepseek", "doubao"].includes(cid)) cid = "codex";
+    const list = dispatchableClients();
+    if (!list.includes(cid)) cid = list[0] || "codex";
     dpClient = cid;
-    const ch = avatarInfoOf(cid) || DEFAULT_AVATAR_ROSTER[cid];
+    const ch = avatarInfoOf(cid) || DEFAULT_AVATAR_ROSTER[cid] || { name: cid, role: "CLI 助手", accent: "#5cb8ff" };
     $("dpAv").style.setProperty("--c-brand", ch.accent || "#5cb8ff");
     $("dpAv").style.setProperty("--av-pos", ch.pos || "50% 12%");
     $("dpAv").style.setProperty("--av-zoom", String(ch.zoom || 1.25));
-    $("dpAv").innerHTML = `<img src="${esc(avatarUrlOf(cid))}" alt="${esc(ch.name)}">`;
+    const avUrl = avatarUrlOf(cid);
+    $("dpAv").innerHTML = avUrl
+      ? `<img src="${esc(avUrl)}" alt="${esc(ch.name)}">`
+      : `<span class="scard-art-fallback">${esc((ch.name || "?").slice(0, 1).toUpperCase())}</span>`;
     $("dpName").textContent = ch.name;
-    $("dpRole").textContent = ch.role;
+    $("dpRole").textContent = ch.role || "CLI 助手";
     $("dpRole").style.setProperty("--c-brand", ch.accent || "#5cb8ff");
-    const hasEffort = (cid === "codex" || cid === "doubao");
+    const hasEffort = (cid === "antigravity" || cid === "codex" || cid === "doubao");
     $("dpEffortRow").style.display = hasEffort ? "flex" : "none";
     if (hasEffort && $("dpEffortLabel")) {
-      $("dpEffortLabel").textContent = cid === "doubao" ? "豆包推理档位：" : "Codex 推理档位：";
+      $("dpEffortLabel").textContent = cid === "doubao"
+        ? "豆包推理档位："
+        : (cid === "antigravity" ? "Antigravity 推理档位：" : "Codex 推理档位：");
       if (cid === "doubao" && $("dpEffort").value === "low") $("dpEffort").value = "medium";
     }
     document.querySelectorAll("#dpChips .dp-chip").forEach((el) => {
@@ -5237,6 +5282,7 @@ function bindEvents() {
     });
   }
   function openDispatchModal(cid) {
+    renderDispatchChips();
     selectDispatchClient(cid || dpClient);
     $("dpResult").classList.remove("show");
     $("dpResult").textContent = "";
@@ -5258,7 +5304,9 @@ function bindEvents() {
     $("dpHint").textContent = `正在通过 ${dpClient} CLI 自动唤醒…`;
     try {
       const payload = { client: dpClient, text, is_user: true, wait_sec: 0 };
-      if (dpClient === "codex" || dpClient === "doubao") payload.effort = $("dpEffort").value || (dpClient === "doubao" ? "medium" : "low");
+      if (dpClient === "antigravity" || dpClient === "codex" || dpClient === "doubao") {
+        payload.effort = $("dpEffort").value || (dpClient === "doubao" ? "medium" : "low");
+      }
       const res = await postJSON("/api/msg/start", payload);
       if (res && res.delivered) {
         $("dpInput").value = "";

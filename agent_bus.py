@@ -61,11 +61,11 @@ CLIENT_SPECS = {
         "tier": "primary",
         "discover": True,
         "inbox": True,
-        "active_delivery": "reserved_local_service",  # 预留本地语言服务接口
+        "active_delivery": "cli_runner",
         "steer": False,
-        "start_session": "reserved_local_service",
-        "env_hints": ["GEMINI_CLI_HOME"],
-        "notes": "支持只读 brain/transcript 发现与 MCP 互通收件箱；本地语言服务直投接口已预留。",
+        "start_session": "cli_bg",
+        "env_hints": ["GEMINI_CLI_HOME", "AGY_EXE", "ANTIGRAVITY_CONVERSATION_ID"],
+        "notes": "支持只读 brain/transcript（含 Orca 托管会话）发现、MCP 互通收件箱与 agy -p CLI 自动唤醒调度。",
     },
     "codex": {
         "id": "codex",
@@ -256,6 +256,9 @@ DEFAULT_MESSAGING_CONFIG = {
     "cli_runner": {
         "enabled": True,
         "default_timeout_sec": 120,
+        "agy_mode": "auto",
+        "agy_effort": "low",
+        "agy_model": "",
         "codex_effort": "low",
         "codex_sandbox": "workspace-write",
         "codex_network": True,
@@ -281,8 +284,9 @@ def _resolve_python_exe():
 
 
 def _find_cli_exe(client_id):
-    """查找受支持的 CLI 可执行文件路径（支持 PATH、%APPDATA%\\npm、Doubao CLI 与 Codex Desktop 内置 exe）。"""
+    """查找受支持的 CLI 可执行文件路径（支持 PATH、%APPDATA%\\npm、AGY CLI、Doubao CLI 与 Codex Desktop 内置 exe）。"""
     bin_map = {
+        "antigravity": "agy",
         "codex": "codex",
         "claude": "claude",
         "codebuddy": "codebuddy",
@@ -292,6 +296,21 @@ def _find_cli_exe(client_id):
     name = bin_map.get(client_id)
     if not name:
         return None
+    if client_id == "antigravity":
+        for env_key in ("AGY_EXE", "AGY_CLI_PATH"):
+            env_bin = os.environ.get(env_key, "").strip().strip('"')
+            if env_bin and Path(env_bin).is_file():
+                return env_bin
+        found_agy = shutil.which("agy")
+        if found_agy:
+            return found_agy
+        if os.name == "nt":
+            home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+            local_app = os.environ.get("LOCALAPPDATA", "").strip()
+            local_root = Path(local_app) if local_app else (home / "AppData" / "Local")
+            native_agy = local_root / "agy" / "bin" / "agy.exe"
+            if native_agy.is_file():
+                return str(native_agy)
     if client_id == "doubao":
         env_bin = os.environ.get("DOUBAO_EXE", "").strip().strip('"')
         if env_bin and Path(env_bin).is_file():
@@ -493,12 +512,12 @@ class ReservedLocalServiceAdapter(DeliveryAdapter):
 
 class CliRunnerAdapter(DeliveryAdapter):
     """
-    统一 CLI 非交互调度适配器（Codex / Claude Code / CodeBuddy / DeepSeek Harness / Doubao CLI）。
-    通过 stdin 投递 UTF-8 提示词并自动关闭 EOF，避免 Windows 命令行转义与挂起问题；
+    统一 CLI 非交互调度适配器（Antigravity / Codex / Claude Code / CodeBuddy / DeepSeek Harness / Doubao CLI）。
+    通过 stdin 或 --print= 投递 UTF-8 提示词并自动关闭 EOF，避免 Windows 命令行转义与挂起问题；
     豆包 CLI 优先使用 ACP v1 JSON-RPC 动态注入 desktop-dashboard MCP，实现全双工互通。
     """
 
-    SUPPORTED = ("codex", "claude", "codebuddy", "deepseek", "doubao")
+    SUPPORTED = ("antigravity", "codex", "claude", "codebuddy", "deepseek", "doubao")
 
     def __init__(self, base_dir, cfg, client_id):
         super().__init__(base_dir, cfg)
@@ -775,6 +794,23 @@ class CliRunnerAdapter(DeliveryAdapter):
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
 
+        if self.client_id == "antigravity":
+            mode = str(permission_mode or rcfg.get("agy_mode") or "auto").strip()
+            if mode not in ("auto", "accept-edits", "plan"):
+                mode = "auto"
+            eff = str(effort or rcfg.get("agy_effort") or "low").strip()
+            if eff not in ("none", "low", "medium", "high", "xhigh", "max"):
+                eff = "low"
+            mdl = str(model or rcfg.get("agy_model") or "").strip()
+            # agy.exe 要求 --print=<prompt> 内联传参（不读 stdin）；Windows CreateProcess 命令行上限约 32KB
+            p_text = prompt if len(prompt) <= 24000 else (prompt[:24000] + "\n...[已截断]")
+            cmd = [exe, "--output-format", "text", "--mode", mode, "--effort", eff]
+            if mdl:
+                cmd += ["--model", mdl]
+            cmd.append(f"--print={p_text}")
+            env["ANTIGRAVITY_CONVERSATION_ID"] = session_uuid
+            return cmd, env, ""
+
         if self.client_id == "codex":
             sandbox = str(rcfg.get("codex_sandbox") or "workspace-write")
             eff = str(effort or rcfg.get("codex_effort") or "low")
@@ -854,10 +890,8 @@ def build_adapter_registry(base_dir, cfg):
     for cid in CLIENT_SPECS:
         if cid in ("claude", "deepseek"):
             reg[cid] = FileChannelAdapter(base_dir, cfg, cid)
-        elif cid in ("codex", "codebuddy", "doubao"):
+        elif cid in ("antigravity", "codex", "codebuddy", "doubao"):
             reg[cid] = CliRunnerAdapter(base_dir, cfg, cid)
-        elif cid == "antigravity":
-            reg[cid] = ReservedLocalServiceAdapter(base_dir, cfg, cid, "Antigravity Local Language Server")
         else:
             ad = DeliveryAdapter(base_dir, cfg)
             ad.client_id = cid
@@ -1543,7 +1577,7 @@ class AgentBus:
 
     def start_session(self, payload, caller_id=None, caller_client=None, is_user=False):
         """
-        通过本机 CLI 自动唤醒并派发任务（支持 codex / claude / codebuddy / deepseek）。
+        通过本机 CLI 自动唤醒并派发任务（支持 antigravity / codex / claude / codebuddy / deepseek / doubao）。
         立即写入中心总线去程消息（点亮星轨与消息流），后台执行子进程并自动回写结果。
         支持 wait_sec（0~60s）短等同步返回，超时未完成则转为异步回信到收件箱。
         """
@@ -1551,7 +1585,9 @@ class AgentBus:
             return {"delivered": False, "reason": "config.json 中已关闭 messaging.enabled"}
 
         client = str(payload.get("client") or "").strip().lower()
-        if client == "dsh":
+        if client in ("agy", "ag"):
+            client = "antigravity"
+        elif client == "dsh":
             client = "deepseek"
         elif client == "cb":
             client = "codebuddy"
