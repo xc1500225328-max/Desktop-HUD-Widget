@@ -145,6 +145,12 @@ CLIENT_SPECS = {
         "steer": False, "start_session": "none", "env_hints": ["TRAE_PROJECT_DIR"],
         "notes": "预留接口：支持 MCP 收件箱互通，后续可接入 ~/.trae/hooks.json。",
     },
+    "trae_cn": {
+        "id": "trae_cn", "label": "TRAE CN", "short": "TRAE CN", "tier": "reserved",
+        "discover": False, "inbox": True, "active_delivery": "reserved_stop_hook",
+        "steer": False, "start_session": "none", "env_hints": ["TRAE_CN_PROJECT_DIR"],
+        "notes": "预留接口：支持 TRAE CN MCP 收件箱互通。",
+    },
     "workbuddy": {
         "id": "workbuddy", "label": "WorkBuddy", "short": "WorkBuddy", "tier": "reserved",
         "discover": False, "inbox": True, "active_delivery": "reserved_stop_hook",
@@ -162,6 +168,12 @@ CLIENT_SPECS = {
         "discover": False, "inbox": True, "active_delivery": "reserved_rewake_hook",
         "steer": False, "start_session": "none", "env_hints": ["QODER_CONFIG_DIR"],
         "notes": "预留接口：支持 MCP 收件箱互通，后续可接入 Qoder rewake hook。",
+    },
+    "qoder_cn": {
+        "id": "qoder_cn", "label": "Qoder CN", "short": "Qoder CN", "tier": "reserved",
+        "discover": False, "inbox": True, "active_delivery": "reserved_rewake_hook",
+        "steer": False, "start_session": "none", "env_hints": ["QODER_CN_CONFIG_DIR"],
+        "notes": "预留接口：支持 Qoder CN MCP 收件箱互通。",
     },
     "kimi": {
         "id": "kimi", "label": "Kimi Code", "short": "Kimi", "tier": "reserved",
@@ -507,10 +519,10 @@ class CliRunnerAdapter(DeliveryAdapter):
             pass
         if not port and isinstance(self.cfg, dict):
             try:
-                port = int(self.cfg.get("port") or 8765)
+                port = int(self.cfg.get("port") or 8780)
             except Exception:
-                port = 8765
-        return f"http://127.0.0.1:{port or 8765}"
+                port = 8780
+        return f"http://127.0.0.1:{port or 8780}"
 
     def _doubao_transport(self):
         rcfg = (self.cfg.get("cli_runner") or {}) if isinstance(self.cfg, dict) else {}
@@ -579,6 +591,7 @@ class CliRunnerAdapter(DeliveryAdapter):
 
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
         env["DOUBAO_SESSION_ID"] = target_id
 
         api_url = self._resolve_api_url()

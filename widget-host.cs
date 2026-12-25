@@ -459,7 +459,7 @@ namespace DesktopWidget
         public string Mode = "card";     // card | pill | portrait
         public string Theme = "dark";    // dark | frost | cyber | minimal
         public bool Locked = false;
-        public string Api = "http://127.0.0.1:8765";
+        public string Api = "http://127.0.0.1:8780";
         public bool AutoStartService = true;
         public bool ForceDemo = false;
 
@@ -651,7 +651,7 @@ namespace DesktopWidget
         public static bool Probe(HostConfig cfg, int timeoutMs)
         {
             if (cfg.ForceDemo) return false;
-            int fallback = ConfiguredPort(cfg, 8765);
+            int fallback = ConfiguredPort(cfg, 8780);
             string[] candidates = new string[] { LiveApi, cfg.Api, ApiForPort(cfg, ReadServerPort(fallback)) };
             for (int i = 0; i < candidates.Length; i++)
             {
@@ -704,11 +704,20 @@ namespace DesktopWidget
                 }
                 else
                 {
-                    exes = new string[] { "py", "py", "python" };
+                    // 优先用 pythonw.exe 运行采集服务（无窗口解释器）。
+                    // 原因：部分第三方软件（如 BoreManager / B1CG 资源库管理器）在启动
+                    // 清理自己的搜图服务时，会枚举全部进程、按 ProcessName 精确匹配
+                    // "python" 并 Kill，把本机所有 python.exe 一起误杀；pythonw.exe 的
+                    // 进程名是 "pythonw"，不在匹配范围内，因而不会被波及。
+                    // server.py 的日志全部走 log() 落盘，不依赖 stdout/stderr；
+                    // 所有子进程都显式传了管道，pythonw 下同样正常。
+                    exes = new string[] { "pyw", "pyw", "pythonw", "py", "python" };
                     argv = new string[]
                     {
                         "-3.12 \"" + serverPy + "\" --no-browser",
                         "-3 \"" + serverPy + "\" --no-browser",
+                        "\"" + serverPy + "\" --no-browser",
+                        "-3.12 \"" + serverPy + "\" --no-browser",
                         "\"" + serverPy + "\" --no-browser"
                     };
                 }
@@ -1516,18 +1525,61 @@ namespace DesktopWidget
             catch { }
         }
 
+        private static string EscapeJsonStr(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\")
+                    .Replace("\"", "\\\"")
+                    .Replace("\r", "\\r")
+                    .Replace("\n", "\\n")
+                    .Replace("\t", "\\t");
+        }
+
+        private string BuildHostStateJson()
+        {
+            var screens = Screen.AllScreens;
+            int activeMon = IsWallMode() ? ResolveWallMonitor() : ResolveMonitor();
+            var sb = new StringBuilder();
+            sb.Append("{\"type\":\"state\",\"mode\":\"").Append(EscapeJsonStr(mode)).Append("\"");
+            sb.Append(",\"theme\":\"").Append(EscapeJsonStr(theme)).Append("\"");
+            sb.Append(",\"scale\":").Append(zoom.ToString("0.##", CultureInfo.InvariantCulture));
+            sb.Append(",\"opacity\":").Append(bgOpacity.ToString("0.##", CultureInfo.InvariantCulture));
+            sb.Append(",\"locked\":").Append(locked ? "true" : "false");
+            sb.Append(",\"autostart\":").Append(AutoStart.IsEnabled() ? "true" : "false");
+            sb.Append(",\"auto_start_service\":").Append(cfg.AutoStartService ? "true" : "false");
+            sb.Append(",\"monitor\":").Append(activeMon);
+            sb.Append(",\"corner\":\"").Append(EscapeJsonStr(corner)).Append("\"");
+            sb.Append(",\"monitors\":[");
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (i > 0) sb.Append(",");
+                Rectangle b = screens[i].Bounds;
+                bool isPrimary = screens[i].Primary;
+                string label = "显示器 " + (i + 1) + " (" + b.Width + "×" + b.Height + (isPrimary ? " · 主屏" : "") + ")";
+                sb.Append("{\"index\":").Append(i)
+                  .Append(",\"label\":\"").Append(EscapeJsonStr(label)).Append("\"")
+                  .Append(",\"primary\":").Append(isPrimary ? "true" : "false")
+                  .Append(",\"w\":").Append(b.Width)
+                  .Append(",\"h\":").Append(b.Height).Append("}");
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
+        internal void PushStateToSettings()
+        {
+            if (settingsWin == null || settingsWin.IsDisposed) return;
+            try { settingsWin.PostJson(BuildHostStateJson()); }
+            catch { }
+        }
+
         private void PushStateToWeb()
         {
-            if (webview == null) return;
             try
             {
-                string json = "{\"type\":\"state\",\"mode\":\"" + mode +
-                              "\",\"theme\":\"" + theme +
-                              "\",\"scale\":" + zoom.ToString("0.##", CultureInfo.InvariantCulture) +
-                              ",\"opacity\":" + bgOpacity.ToString("0.##", CultureInfo.InvariantCulture) +
-                              ",\"locked\":" + (locked ? "true" : "false") +
-                              ",\"autostart\":" + (AutoStart.IsEnabled() ? "true" : "false") + "}";
-                webview.PostWebMessageAsJson(json);
+                string json = BuildHostStateJson();
+                if (webview != null) webview.PostWebMessageAsJson(json);
+                if (settingsWin != null && !settingsWin.IsDisposed) settingsWin.PostJson(json);
             }
             catch { }
         }
@@ -1640,6 +1692,34 @@ namespace DesktopWidget
                     bool en = JsonUtil.Num(d, "enabled", 0) != 0;
                     BeginInvoke((MethodInvoker)delegate { SetAutoStart(en); });
                 }
+                else if (type == "request_state")
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (pushToWeb) PushStateToSettings();
+                        else PushStateToWeb();
+                    });
+                }
+                else if (type == "set_monitor")
+                {
+                    int idx = (int)JsonUtil.Num(d, "monitor", -1);
+                    BeginInvoke((MethodInvoker)delegate { SetMonitor(idx); });
+                }
+                else if (type == "set_corner")
+                {
+                    string c = JsonUtil.Str(d, "corner", "");
+                    BeginInvoke((MethodInvoker)delegate { SetCorner(c); });
+                }
+                else if (type == "set_auto_start_service")
+                {
+                    bool en = JsonUtil.Num(d, "enabled", 1) != 0;
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        cfg.AutoStartService = en;
+                        PersistConfig();
+                        PushStateToWeb();
+                    });
+                }
                 else if (type == "context_menu" && trayMenu != null)
                 {
                     Point pt = Cursor.Position;
@@ -1647,11 +1727,12 @@ namespace DesktopWidget
                 }
                 else if (type == "open_mcp")
                 {
-                    BeginInvoke((MethodInvoker)OpenMcpWindow);
+                    BeginInvoke((MethodInvoker)delegate { OpenSettingsWindow("messaging"); });
                 }
                 else if (type == "open_settings")
                 {
-                    BeginInvoke((MethodInvoker)OpenSettingsWindow);
+                    string sec = SanitizeSectionId(JsonUtil.Str(d, "sec", ""));
+                    BeginInvoke((MethodInvoker)delegate { OpenSettingsWindow(sec); });
                 }
                 else if (type == "open_url")
                 {
@@ -2088,8 +2169,8 @@ namespace DesktopWidget
                 trayMenu.Opened += delegate { StartMenuDismissWatch(); };
                 trayMenu.Closed += delegate { StopMenuDismissWatch(); };
 
-                trayMenu.Items.Add("✦  一键管理 Agent MCP…", null, delegate { OpenMcpWindow(); });
-                trayMenu.Items.Add("⚙  设置…", null, delegate { OpenSettingsWindow(); });
+                trayMenu.Items.Add("✦  一键管理 Agent MCP…", null, delegate { OpenSettingsWindow("messaging"); });
+                trayMenu.Items.Add("⚙  设置…", null, delegate { OpenSettingsWindow(""); });
                 trayMenu.Items.Add("↗  打开全屏仪表盘", null, delegate { OpenUrl(Service.CurrentApi(cfg) + "/"); });
                 trayMenu.Items.Add("▤  打开程序目录", null, delegate { OpenUrl(AppDomain.CurrentDomain.BaseDirectory); });
                 trayMenu.Items.Add(new ToolStripSeparator());
@@ -2325,6 +2406,45 @@ namespace DesktopWidget
             PushStateToWeb();
         }
 
+        private static string SanitizeSectionId(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            var sb = new StringBuilder();
+            for (int i = 0; i < raw.Length && sb.Length < 24; i++)
+            {
+                char ch = raw[i];
+                if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')
+                    sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private void SetMonitor(int idx)
+        {
+            var screens = Screen.AllScreens;
+            if (idx < 0 || idx >= screens.Length) return;
+            monitorIndex = idx;
+            if (IsWallMode()) wallMonitorPinned = true;
+            currentScale = Native.ScaleOf(TargetScreen());
+            if (IsWallMode()) ComputeFallbackSize();
+            hasCustomPos = false;
+            PersistConfig();
+            PlaceWindow();
+            UpdateWebViewBounds();
+            PushStateToWeb();
+        }
+
+        private void SetCorner(string newCorner)
+        {
+            string c = (newCorner ?? "").Trim().ToLowerInvariant();
+            if (c != "tl" && c != "tr" && c != "bl" && c != "br") return;
+            corner = c;
+            hasCustomPos = false;
+            PersistConfig();
+            PlaceWindow();
+            PushStateToWeb();
+        }
+
         private void NextMonitor()
         {
             int count = Math.Max(1, Screen.AllScreens.Length);
@@ -2337,6 +2457,7 @@ namespace DesktopWidget
             PersistConfig();
             PlaceWindow();
             UpdateWebViewBounds();
+            PushStateToWeb();
         }
 
         private void NextCorner()
@@ -2347,6 +2468,7 @@ namespace DesktopWidget
             hasCustomPos = false;
             PersistConfig();
             PlaceWindow();
+            PushStateToWeb();
         }
 
         /// <summary>
@@ -2430,11 +2552,16 @@ namespace DesktopWidget
             Native.SetForegroundWindow(mcpWin.Handle);
         }
 
-        private void OpenSettingsWindow()
+        private void OpenSettingsWindow() { OpenSettingsWindow(""); }
+
+        private void OpenSettingsWindow(string sec)
         {
+            sec = SanitizeSectionId(sec);
             if (settingsWin != null && !settingsWin.IsDisposed)
             {
                 if (settingsWin.WindowState == FormWindowState.Minimized) settingsWin.WindowState = FormWindowState.Normal;
+                if (!string.IsNullOrEmpty(sec)) settingsWin.NavigateSection(sec);
+                PushStateToSettings();
                 settingsWin.Activate();
                 Native.SetForegroundWindow(settingsWin.Handle);
                 return;
@@ -2442,7 +2569,9 @@ namespace DesktopWidget
             if (sharedEnv == null)
             {
                 // WebView2 尚未就绪时极简兜底
-                OpenUrl(Service.CurrentApi(cfg) + "/settings.html");
+                string fb = Service.CurrentApi(cfg) + "/settings.html";
+                if (!string.IsNullOrEmpty(sec)) fb += "?sec=" + Uri.EscapeDataString(sec);
+                OpenUrl(fb);
                 return;
             }
             Rectangle scr = TargetScreen();
@@ -2452,6 +2581,8 @@ namespace DesktopWidget
                 ? (Service.CurrentApi(cfg) + "/settings.html")
                 : (new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.html")).AbsoluteUri +
                    "?api=" + Uri.EscapeDataString(cfg.Api));
+            if (!string.IsNullOrEmpty(sec))
+                url += (url.IndexOf('?') >= 0 ? "&" : "?") + "sec=" + Uri.EscapeDataString(sec);
             settingsWin = new SettingsWindow(this, sharedEnv, url, scr, currentScale);
             settingsWin.FormClosed += delegate { settingsWin = null; };
             settingsWin.Show();
@@ -2506,6 +2637,21 @@ namespace DesktopWidget
         private ICoreWebView2Controller controller;
         private ICoreWebView2 webview;
         private long msgToken;
+        private string pendingSec;
+
+        public void PostJson(string json)
+        {
+            if (webview == null || string.IsNullOrEmpty(json)) return;
+            try { webview.PostWebMessageAsJson(json); }
+            catch { }
+        }
+
+        public void NavigateSection(string sec)
+        {
+            if (string.IsNullOrEmpty(sec)) return;
+            if (webview == null) { pendingSec = sec; return; }
+            PostJson("{\"type\":\"navigate\",\"sec\":\"" + sec + "\"}");
+        }
 
         public McpWindow(ICoreWebView2Environment sharedEnv, string targetUrl, Rectangle scr, double scale)
         {
@@ -2637,6 +2783,21 @@ namespace DesktopWidget
         private ICoreWebView2Controller controller;
         private ICoreWebView2 webview;
         private long msgToken;
+        private string pendingSec;
+
+        public void PostJson(string json)
+        {
+            if (webview == null || string.IsNullOrEmpty(json)) return;
+            try { webview.PostWebMessageAsJson(json); }
+            catch { }
+        }
+
+        public void NavigateSection(string sec)
+        {
+            if (string.IsNullOrEmpty(sec)) return;
+            if (webview == null) { pendingSec = sec; return; }
+            PostJson("{\"type\":\"navigate\",\"sec\":\"" + sec + "\"}");
+        }
 
         public SettingsWindow(WidgetForm owner, ICoreWebView2Environment sharedEnv, string targetUrl, Rectangle scr, double scale)
         {
@@ -2743,6 +2904,22 @@ namespace DesktopWidget
                 else if (type == "close")
                 {
                     BeginInvoke((MethodInvoker)Close);
+                }
+                else if (type == "request_state")
+                {
+                    if (host != null && !host.IsDisposed)
+                    {
+                        host.BeginInvoke((MethodInvoker)delegate
+                        {
+                            host.PushStateToSettings();
+                            if (!string.IsNullOrEmpty(pendingSec))
+                            {
+                                string s = pendingSec;
+                                pendingSec = null;
+                                NavigateSection(s);
+                            }
+                        });
+                    }
                 }
                 else
                 {

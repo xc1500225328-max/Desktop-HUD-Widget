@@ -5,7 +5,7 @@
 
 原理（参考 Agent HUD 的 completion hook 续跑思路）：
 - 当 Claude Code 一轮回答结束触发 Stop Hook 时，本脚本从 stdin 读取事件 JSON，
-  向本机桌面仪表（127.0.0.1:8765）查询该 session_id 是否有排队中的跨 Agent 消息；
+  向本机桌面仪表（127.0.0.1:8780）查询该 session_id 是否有排队中的跨 Agent 消息；
 - 若有未读消息且未超过续跑次数，输出 {"decision": "block", "reason": "<消息正文>"}，
   让 Claude Code 自动把这条消息作为下一轮输入继续执行；
 - 若没有消息或桌面仪表未运行，静默退出 0，完全不影响 Claude Code 正常使用。
@@ -17,7 +17,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-API = os.environ.get("DESKTOP_DASHBOARD_API", "http://127.0.0.1:8765").rstrip("/")
+API = os.environ.get("DESKTOP_DASHBOARD_API", "http://127.0.0.1:8780").rstrip("/")
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

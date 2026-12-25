@@ -4,7 +4,7 @@
 桌面仪表 · 零依赖 MCP 互通桥接服务（stdio JSON-RPC 2.0）
 
 把本机任意支持 MCP 的 Agent（Claude Code / Antigravity / Codex / DeepSeek Harness /
-Cursor / TRAE / WorkBuddy / OpenCode 等）连到桌面仪表中心服务（默认 http://127.0.0.1:8765）。
+Cursor / TRAE / WorkBuddy / OpenCode 等）连到桌面仪表中心服务（默认 http://127.0.0.1:8780）。
 
 特点：
 - 纯 Python 标准库，零第三方依赖
@@ -22,15 +22,15 @@ import urllib.parse
 import urllib.request
 import uuid
 
-DEFAULT_PORT = 8765
+DEFAULT_PORT = 8780
 BRIDGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def _read_server_port():
     """读取 server.py 落盘的实跑端口。
 
-    server.py 在配置端口被占用时会自动回退（例如 8765 被别的程序占了改跑 8767），
-    真实端口写在同目录的 server.port 里。桥接若写死 8765 就会永久连不上，
+    server.py 在配置端口被占用时会自动回退（例如 8780 被别的程序占用时改用后续端口），
+    真实端口写在同目录的 server.port 里。桥接若不读取实跑端口、退回到旧默认值，就会永久连不上，
     进而让 list_sessions / 跨 Agent 消息 / 星轨全部失效。
     """
     try:
@@ -56,7 +56,7 @@ def _read_config_port():
 
 
 def resolve_api(override=None):
-    """端点解析顺序：显式参数 > 环境变量 > server.port > config.json > 8765。"""
+    """端点解析顺序：显式参数 > 环境变量 > server.port > config.json > 8780。"""
     for cand in (override, os.environ.get("DESKTOP_DASHBOARD_API")):
         text = str(cand or "").strip()
         if text:

@@ -9,7 +9,7 @@
 
 ## 1. 通用约定
 
-- 服务基址：`http://127.0.0.1:<port>`（`port` 取自 `server.port` 文件，默认 8765）
+- 服务基址：`http://127.0.0.1:<port>`（`port` 取自 `server.port` 文件，默认 8780）
 - 所有写接口都走「临时文件 + `os.replace`」原子落盘，失败不产生半截文件
 - 所有写接口成功后递增对应版本号，并通过 SSE 广播（见第 6 节）
 
@@ -26,7 +26,7 @@
   "ok": true,
   "config": {
     "host": "127.0.0.1",
-    "port": 8765,
+    "port": 8780,
     "open_browser": true,
     "hw_interval": 1.0,
     "agent_interval": 3.0,
@@ -44,7 +44,7 @@
   },
   "runtime": {
     "pid": 20668,
-    "port": 8765,
+    "port": 8780,
     "started_at": 1765000000.0,
     "uptime_sec": 36000,
     "python": "3.12.10",

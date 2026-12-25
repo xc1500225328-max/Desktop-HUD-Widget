@@ -322,6 +322,51 @@ button:disabled{opacity:.45;cursor:not-allowed}
   .fld-label{width:100%}
   .mod-wh input[type=range]{max-width:52px;min-width:52px}
 }
+
+/* 语音语言矩阵 */
+.vlang-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px;width:100%;margin-top:4px;
+}
+.vlang-cell{
+  display:flex;align-items:center;gap:5px;padding:5px 8px;border-radius:8px;
+  background:var(--panel2);border:1px solid var(--line);
+}
+.vlang-name{font-size:11.5px;color:var(--text);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vlang-btn{
+  background:transparent;border:1px solid var(--line);color:var(--dim);
+  border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer;font-family:var(--sans);
+}
+.vlang-btn:hover{color:var(--text);border-color:rgba(255,255,255,.25)}
+.vlang-btn.on{background:rgba(82,199,168,.18);border-color:rgba(82,199,168,.48);color:var(--ok);font-weight:600}
+.vlang-btn.mute{opacity:.42}
+
+/* 内置 MCP 一键接入列表 */
+.mcp-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.mcp-fbtn{
+  background:transparent;border:1px solid var(--line);color:var(--dim);
+  border-radius:99px;padding:3px 10px;font-size:11.5px;cursor:pointer;font-family:var(--sans);
+}
+.mcp-fbtn.active{background:rgba(92,184,255,.14);border-color:rgba(92,184,255,.38);color:#b9e2ff}
+.mcp-stat{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--faint)}
+.mcp-row{
+  display:flex;align-items:center;gap:10px;padding:8px 10px;margin-bottom:6px;
+  border-radius:10px;background:var(--panel2);border:1px solid var(--line);
+}
+.mcp-row.installed{border-color:rgba(82,199,168,.34);background:rgba(82,199,168,.05)}
+.mcp-row.hook-row{background:rgba(92,184,255,.06);border-color:rgba(92,184,255,.24)}
+.mcp-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.mcp-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;font-weight:600}
+.mcp-path{font-family:var(--mono);font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mcp-note{font-size:11px;color:var(--dim);line-height:1.35}
+.mcp-act{flex:none}
+details.mcp-manual{
+  margin-top:8px;border:1px solid var(--line);border-radius:9px;background:#0c1016;padding:7px 10px;
+}
+details.mcp-manual summary{cursor:pointer;font-size:11.5px;color:var(--dim);display:flex;align-items:center;justify-content:space-between;list-style:none}
+.mcp-code{
+  margin:7px 0 0;padding:8px 10px;border-radius:7px;background:#070a0f;border:1px solid var(--line);
+  font-family:var(--mono);font-size:10.5px;color:var(--dim);overflow:auto;white-space:pre;
+}
 </style>
 </head>
 <body>
@@ -330,7 +375,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <span class="tb-icon">⚙</span>
     <div>
       <div class="tb-title">桌面仪表 · 设置中心</div>
-      <div class="tb-sub">九分区统一配置 · 改动即时预览 · 即时类分区无需保存，其余分区保存后原子落盘</div>
+      <div class="tb-sub">八分区统一配置 · 内置 MCP 一键接入 · 即时类分区无需保存，其余分区保存后原子落盘</div>
     </div>
     <div class="tb-actions">
       <button class="tb-btn" id="btnReload" type="button">重新载入</button>
@@ -371,14 +416,14 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
 const IN_HOST = !!(window.chrome && window.chrome.webview);
 function postHost(o) { if (IN_HOST) try { window.chrome.webview.postMessage(o); } catch (_) {} }
 
-/* API 基址：http(s) 打开时同源；file:// 打开时读 ?api=，默认 127.0.0.1:8765 */
+/* API 基址：http(s) 打开时同源；file:// 打开时读 ?api=，默认 127.0.0.1:8780 */
 const API = (() => {
   const q = new URLSearchParams(location.search).get("api");
   if (location.protocol === "http:" || location.protocol === "https:") {
     if (!q || q.replace(/\/+$/, "") === location.origin) return "";
     return q.replace(/\/+$/, "");
   }
-  return (q || "http://127.0.0.1:8765").replace(/\/+$/, "");
+  return (q || "http://127.0.0.1:8780").replace(/\/+$/, "");
 })();
 function apiUrl(p) { return API + p; }
 
@@ -477,7 +522,9 @@ const APP = {
   dirty: {},         // 分区 -> bool
   dirtyCount: {},    // 分区 -> 无键路径的改动条数（布局顺序/启用等）
   dirtyLabels: {},   // 分区 -> 该类改动的说明
-  host: { mode: "", theme: "", scale: 1, opacity: 0.85, locked: false, autostart: false },
+  host: { mode: "", theme: "", scale: 1, opacity: 0.85, locked: false, autostart: false, auto_start_service: true, monitor: 0, corner: "tr", monitors: [] },
+  mcpFilter: "detected",
+  mcpData: null,
   layoutMode: "portrait",
   openAgent: "",     // 当前展开的 Agent id
   openVoice: "",     // 当前展开的语音 Agent id
@@ -503,27 +550,26 @@ const MODULES = [
 ];
 const MODULE_IDS = MODULES.map((m) => m.id);
 
-/* 分区定义 */
+/* 分区定义（精简为 8 个：合并外观与窗口，MCP 一键接入整合进 messaging） */
 const SECTIONS = [
-  { id: "appearance", icon: "◐", label: "外观",        title: "外观与主题",
-    sub: "主题配色、背景透明度、点击穿透与开机自启。改动即时生效（宿主内）。" },
+  { id: "appearance", icon: "◐", label: "外观与窗口",  title: "外观与窗口",
+    sub: "主题配色、透明度、窗口形态、缩放、显示器、吸附角落与行为开关。改动即时生效（宿主内）。" },
   { id: "layout",     icon: "▤", label: "布局与模块",  title: "布局与模块",
     sub: "12 个模块的启用、顺序与尺寸；竖屏与横屏各存一套，互不影响。" },
-  { id: "window",     icon: "▣", label: "窗口与缩放",  title: "窗口与缩放",
-    sub: "连续缩放 60%~200%、窗口形态。显示器与角落由宿主托盘菜单管理。" },
   { id: "agents",     icon: "◉", label: "Agent 与角色", title: "Agent 与角色",
-    sub: "扫描本机客户端一键接入、添加自定义 Agent，并为每个 Agent 编辑立绘与气泡文案。" },
+    sub: "扫描第三方客户端、添加自定义 Agent，并为每个 Agent 编辑立绘、显示开关与气泡文案。开关即时生效。" },
   { id: "voice",      icon: "♪", label: "语音",        title: "语音播报",
-    sub: "全局播报模式与音量；按 Agent × 语言 × 动作管理语音素材与首选文件。" },
+    sub: "全局播报模式、音量与各 Agent 中/日语音偏好（跨窗口实时同步）；按动作管理素材与首选文件。" },
+  { id: "messaging",  icon: "⇄", label: "MCP 与互通",  title: "MCP 与互通",
+    sub: "一键管理各 Agent 的 MCP 接入与 Claude Stop Hook，以及跨 Agent 互通规则与 CLI 派单参数。" },
   { id: "hardware",   icon: "⚙", label: "硬件采集",    title: "硬件采集",
     sub: "采集间隔、进程条数与全部告警阈值。热生效，无需重启。" },
   { id: "weather",    icon: "☀", label: "天气",        title: "天气",
     sub: "城市留空则按 IP 自动定位。失败会自动指数退避重试。" },
-  { id: "messaging",  icon: "⇄", label: "消息与 MCP",  title: "消息与 MCP",
-    sub: "跨 Agent 互通的全部开关，以及 MCP 一键接入管理入口。" },
   { id: "advanced",   icon: "✦", label: "高级",        title: "高级",
     sub: "性能档、空转降频、运行时信息与默认布局恢复。" },
 ];
+const SEC_ALIASES = { window: "appearance", mcp: "messaging" };
 
 /* ============================================================
    2. 脏标记 / 底部操作条
@@ -585,7 +631,7 @@ function renderFoot() {
   save.disabled = immediate || !dirty;
 }
 /* 这些分区的改动直接发出去，不需要批量保存 */
-const IMMEDIATE = new Set(["appearance", "window", "voice", "weather"]);
+const IMMEDIATE = new Set(["appearance", "agents", "voice", "weather"]);
 
 /* 分区内事件用「一次性委托」：paintSec 只改 #secBody 的 innerHTML，
    监听器挂在 #secBody 上只绑一次，避免每次重绘叠加监听器。
@@ -613,7 +659,8 @@ function buildNav() {
   });
 }
 function switchSec(id) {
-  const s = SECTIONS.find((x) => x.id === id) || SECTIONS[0];
+  const realId = SEC_ALIASES[id] || id;
+  const s = SECTIONS.find((x) => x.id === realId) || SECTIONS[0];
   APP.sec = s.id;
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.sec === s.id);
@@ -639,7 +686,6 @@ function switchSec(id) {
 function loadSec(id) {
   switch (id) {
     case "appearance": return Promise.resolve(APP.loaded[id] = true);
-    case "window":     return Promise.resolve(APP.loaded[id] = true);
     case "layout":
       return apiGet("/api/ui/state").then((d) => { APP.data.layout = d; APP.loaded[id] = true; });
     case "agents":
@@ -653,17 +699,28 @@ function loadSec(id) {
       });
     case "voice":
       return Promise.all([
+        apiGet("/api/ui/state").catch(() => null),
         apiGet("/api/sounds").catch(() => ({ ok: false, clients: {}, langs: [] })),
         apiGet("/api/sounds/prefs").catch(() => ({ ok: false, prefs: {} })),
         APP.data.catalog ? Promise.resolve(APP.data.catalog) : apiGet("/api/agents/catalog").catch(() => ({ agents: [] })),
-      ]).then(([snd, pre, cat]) => {
+      ]).then(([ui, snd, pre, cat]) => {
+        if (ui && typeof ui === "object") APP.data.layout = ui;
         APP.data.sounds = snd || {};
         APP.data.prefs = (pre && pre.prefs) || (snd && snd.prefs) || {};
         APP.data.catalog = cat || { agents: [] };
         APP.loaded[id] = true;
       });
-    case "hardware":
     case "messaging":
+      return Promise.all([
+        getSettings(),
+        apiGet("/api/mcp/status").catch(() => null),
+        APP.data.catalog ? Promise.resolve(APP.data.catalog) : apiGet("/api/agents/catalog").catch(() => ({ agents: [] })),
+      ]).then(([, mcp, cat]) => {
+        if (mcp) APP.mcpData = mcp;
+        if (cat) APP.data.catalog = cat;
+        APP.loaded[id] = true;
+      });
+    case "hardware":
     case "advanced":
       return getSettings().then(() => { APP.loaded[id] = true; });
     case "weather":
@@ -688,7 +745,6 @@ function paintSec(id) {
   switch (id) {
     case "appearance": host.innerHTML = htmlAppearance(); bindAppearance(); break;
     case "layout":     host.innerHTML = htmlLayout();     bindLayout();     break;
-    case "window":     host.innerHTML = htmlWindow();     bindWindow();     break;
     case "agents":     host.innerHTML = htmlAgents();     bindAgents();     break;
     case "voice":      host.innerHTML = htmlVoice();      bindVoice();      break;
     case "hardware":   host.innerHTML = htmlHardware();   bindHardware();   break;
@@ -717,8 +773,16 @@ function htmlAppearance() {
   const h = APP.host;
   const theme = h.theme || localStorage.getItem("dd_theme") || "dark";
   const op = Math.round((h.opacity || parseFloat(localStorage.getItem("dd_opacity") || "0.85")) * 100);
+  const sc = clampNum(h.scale || parseFloat(localStorage.getItem("dd_scale") || "1"), 0.6, 2.0);
+  const mode = h.mode || localStorage.getItem("dd_mode") || "card";
   const locked = !!h.locked;
   const auto = !!h.autostart;
+  const autoSvc = h.auto_start_service !== false;
+  const monitors = Array.isArray(h.monitors) && h.monitors.length
+    ? h.monitors
+    : [{ index: 0, label: "显示器 1（当前）" }];
+  const activeMon = typeof h.monitor === "number" ? h.monitor : 0;
+  const corner = h.corner || "tr";
   return '' +
   '<div class="card">' +
     '<div class="card-title">主题配色</div>' +
@@ -734,11 +798,39 @@ function htmlAppearance() {
   '</div>' +
 
   '<div class="card">' +
-    '<div class="card-title">背景透明度</div>' +
-    '<p class="card-note">15% 近乎全透明（仍可点击），100% 完全不透明。</p>' +
-    '<div class="fld"><div class="fld-label">透明度</div><div class="fld-ctl">' +
+    '<div class="card-title">窗口形态与缩放</div>' +
+    '<p class="card-note">卡片 ↔ 胶囊只切前端形态；壁挂（竖屏/横屏）会按屏幕重算尺寸。缩放 60%~200% 连续可调。</p>' +
+    '<div class="fld"><div class="fld-label">窗口形态</div><div class="fld-ctl">' +
+      '<div class="seg" id="segShape">' +
+        MODES.map((m) => '<button type="button" data-shape="' + m.id + '"' +
+          (m.id === mode ? ' class="active"' : "") + '>' + esc(m.name) + '</button>').join("") +
+      '</div>' +
+    '</div></div>' +
+    '<div class="fld"><div class="fld-label">背景透明度</div><div class="fld-ctl">' +
       '<input type="range" id="opRange" min="15" max="100" step="1" value="' + op + '">' +
       '<span class="val" id="opVal">' + op + '%</span>' +
+    '</div></div>' +
+    '<div class="fld"><div class="fld-label">缩放比例</div><div class="fld-ctl">' +
+      '<input type="range" id="scRange" min="0.6" max="2" step="0.05" value="' + sc + '">' +
+      '<span class="val" id="scVal">' + Math.round(sc * 100) + '%</span>' +
+      '<button class="btn tiny" data-sc="0.75" type="button">75%</button>' +
+      '<button class="btn tiny" data-sc="0.85" type="button">85%</button>' +
+      '<button class="btn tiny" data-sc="1" type="button">100%</button>' +
+      '<button class="btn tiny" data-sc="1.2" type="button">120%</button>' +
+      '<button class="btn tiny" data-sc="1.45" type="button">145%</button>' +
+    '</div></div>' +
+    '<div class="fld"><div class="fld-label">显示位置<small>显示器与吸附角落</small></div><div class="fld-ctl">' +
+      '<select id="selMonitor"' + (IN_HOST ? '' : ' disabled') + '>' +
+        monitors.map((m) => '<option value="' + m.index + '"' + (m.index === activeMon ? " selected" : "") + '>' +
+          esc(m.label || ("显示器 " + (m.index + 1))) + '</option>').join("") +
+      '</select>' +
+      '<select id="selCorner"' + (IN_HOST ? '' : ' disabled') + '>' +
+        '<option value="tl"' + (corner === "tl" ? " selected" : "") + '>左上 tl</option>' +
+        '<option value="tr"' + (corner === "tr" ? " selected" : "") + '>右上 tr</option>' +
+        '<option value="bl"' + (corner === "bl" ? " selected" : "") + '>左下 bl</option>' +
+        '<option value="br"' + (corner === "br" ? " selected" : "") + '>右下 br</option>' +
+      '</select>' +
+      '<span class="hint">仅紧凑卡/胶囊模式使用吸附角落；壁挂模式自动铺满所选屏工作区</span>' +
     '</div></div>' +
   '</div>' +
 
@@ -750,10 +842,9 @@ function htmlAppearance() {
     '<div class="fld"><div class="fld-label">开机自启动<small>写入当前用户启动项</small></div>' +
       '<div class="fld-ctl"><input type="checkbox" id="ckAuto"' + (auto ? " checked" : "") + '>' +
       '<span class="hint" id="autoHint">与托盘菜单的开关保持同一状态</span></div></div>' +
-    '<div class="fld"><div class="fld-label">自动启动采集服务<small>宿主启动时若 8765 未监听则拉起 server.py</small></div>' +
-      '<div class="fld-ctl"><span class="hint">该开关由 widget-host.json 的 ' +
-      '<code style="font-family:var(--mono)">auto_start_service</code> 控制，需在宿主命令行 ' +
-      '<code style="font-family:var(--mono)">--nostart</code> 或配置文件中调整（当前宿主未开放对应消息类型）。</span></div></div>' +
+    '<div class="fld"><div class="fld-label">自动启动采集服务<small>宿主启动时若 8780 未监听则拉起 server.py</small></div>' +
+      '<div class="fld-ctl"><input type="checkbox" id="ckAutoSvc"' + (autoSvc ? " checked" : "") + (IN_HOST ? '' : ' disabled') + '>' +
+      '<span class="hint">写入 widget-host.json 的 auto_start_service</span></div></div>' +
     HOST_HINT +
   '</div>';
 }
@@ -792,6 +883,28 @@ function bindAppearance() {
     if (IN_HOST) postHost({ type: "set_autostart", enabled: ckAuto.checked });
     else { persistUrl({ autostart: ckAuto.checked ? 1 : 0 }); toast("已记录自启状态（仅在宿主内生效）", false); }
   });
+  const ckAutoSvc = $("ckAutoSvc");
+  if (ckAutoSvc) ckAutoSvc.addEventListener("change", () => {
+    APP.host.auto_start_service = ckAutoSvc.checked;
+    if (IN_HOST) {
+      postHost({ type: "set_auto_start_service", enabled: ckAutoSvc.checked ? 1 : 0 });
+      toast(ckAutoSvc.checked ? "已开启自动启动采集服务" : "已关闭自动启动采集服务", false);
+    }
+  });
+  const selMon = $("selMonitor");
+  if (selMon) selMon.addEventListener("change", () => {
+    const idx = parseInt(selMon.value, 10);
+    if (!isNaN(idx)) {
+      APP.host.monitor = idx;
+      if (IN_HOST) { postHost({ type: "set_monitor", monitor: idx }); toast("已切换到显示器 " + (idx + 1), false); }
+    }
+  });
+  const selCorner = $("selCorner");
+  if (selCorner) selCorner.addEventListener("change", () => {
+    APP.host.corner = selCorner.value;
+    if (IN_HOST) { postHost({ type: "set_corner", corner: selCorner.value }); toast("已更新吸附角落", false); }
+  });
+  bindWindow();
 }
 /* 浏览器环境的退化：把状态写进 URL 参数，刷新后仍在 */
 function persistUrl(obj) {
@@ -1091,11 +1204,14 @@ const BRAND = {
   deepseek: { color: "#8b92ff", icon: "deepseek.png" },
   cursor: { color: "#7cc4fa", icon: "cursor.png" },
   trae: { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
-  "trae-cn": { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  "trae-cn": { color: "#2dd4bf", icon: "trae.png", tone: "inv-dark" },
+  trae_cn: { color: "#2dd4bf", icon: "trae.png", tone: "inv-dark" },
   workbuddy: { color: "#f472b6", icon: "workbuddy.png" },
   codebuddy: { color: "#60a5fa", icon: "codebuddy.png" },
   zcode: { color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
   qoder: { color: "#38bdf8", icon: "qoder-dark.png" },
+  "qoder-cn": { color: "#38bdf8", icon: "qoder-dark.png" },
+  qoder_cn: { color: "#38bdf8", icon: "qoder-dark.png" },
   kimi: { color: "#60a5fa", icon: "kimi.png" },
   pi: { color: "#fb923c", icon: "pi.png", tone: "inv-dark" },
   opencode: { color: "#34d399", icon: "opencode-dark.png" },
@@ -1150,7 +1266,8 @@ function htmlAgents() {
     const open = APP.openAgent === a.id;
     const badges = [
       a.origin === "custom" ? '<span class="badge det">自定义</span>' : '<span class="badge">内置</span>',
-      a.available ? '<span class="badge ok">可用</span>' : '<span class="badge warn">未检测到</span>',
+      a.available ? '<span class="badge ok">已安装</span>' : '<span class="badge warn">未检测到</span>',
+      a.mcp_installed ? '<span class="badge ok">MCP 已接入</span>' : '',
       '<span class="badge">' + (a.session_count || 0) + ' 会话</span>',
       a.voice_ready ? '<span class="badge det">有语音</span>' : '',
       a.cli_dispatch ? '<span class="badge">CLI 派单</span>' : '',
@@ -1158,18 +1275,21 @@ function htmlAgents() {
         ? '<span class="badge det" style="color:var(--blue);border-color:rgba(92,184,255,.4)">★ 主控</span>' : '',
     ].join("");
     const shown = a.visible === true;
-    return '<div class="ag-row' + (shown ? '' : ' off') + '" data-id="' + esc(a.id) + '">' +
+    const onOrbit = a.orbit_visible !== undefined ? (a.orbit_visible === true) : !!(a.available || a.mcp_installed || a.origin === "custom");
+    return '<div class="ag-row' + ((shown || onOrbit) ? '' : ' off') + '" data-id="' + esc(a.id) + '">' +
       '<div class="ag-head">' + agentIconHtml(a) +
         '<div class="ag-meta">' +
           '<div class="ag-name">' + esc(a.label || a.id) + badges + '</div>' +
           '<div class="ag-sub">id: ' + esc(a.id) + ' · 立绘: ' + esc(a.avatar || "未设置") +
             (ch.role ? " · " + esc(ch.role) : "") + '</div>' +
         '</div>' +
-        // 「在看板中显示」：决定这个 Agent 会不会出现在中控墙的角色墙上。
-        // 装了但平时不用的客户端可以关掉，墙上就不会留一张空卡。
+        // 「看板显示」控制角色墙；「星轨显示」控制底部 MCP 星轨图。
         '<label class="ag-show" title="关闭后不显示在中控墙角色墙上">' +
           '<input type="checkbox" data-act="visible"' + (shown ? " checked" : "") + '>' +
           '<span>看板显示</span></label>' +
+        '<label class="ag-show" title="关闭后不显示在底部星轨图上">' +
+          '<input type="checkbox" data-act="orbit"' + (onOrbit ? " checked" : "") + '>' +
+          '<span>星轨显示</span></label>' +
         '<button class="btn tiny" data-act="expand" type="button">' + (open ? "收起角色" : "编辑角色") + '</button>' +
         (a.origin === "custom"
           ? '<button class="btn tiny danger" data-act="del" type="button">删除</button>'
@@ -1180,19 +1300,22 @@ function htmlAgents() {
   }).join("") || '<div class="empty">catalog 为空，请检查 /api/agents/catalog</div>';
 
   const shownCount = list.filter((a) => a.visible === true).length;
+  const orbitCount = list.filter((a) => a.orbit_visible !== undefined ? (a.orbit_visible === true) : !!(a.available || a.mcp_installed || a.origin === "custom")).length;
 
   return '' +
   '<div class="card">' +
     '<div class="card-title">Agent 目录<span class="badge">' + list.length + ' 个</span></div>' +
     '<p class="card-note">内置项来自 agent_bus.CLIENT_SPECS，不可删除；自定义项可编辑与删除。上限 50 个（含内置）。' +
-    '<br>「看板显示」决定该 Agent 是否出现在中控墙的角色墙上：装了但平时不用的客户端关掉即可，' +
-    '墙上就不会留一张空卡。改变即时生效，无需点保存。</p>' +
+    '<br>「看板显示」控制中控墙角色墙，「星轨显示」控制底部 MCP 星轨图：不想看的客户端关掉即可，改动即时生效，无需点保存。</p>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">' +
       '<button class="btn ok" id="btnScan" type="button">扫描本机客户端</button>' +
       '<button class="btn" id="btnReloadCat" type="button">刷新目录</button>' +
       '<span class="badge ok" id="visCount">看板显示 ' + shownCount + ' / ' + list.length + '</span>' +
-      '<button class="btn tiny" id="btnVisAvail" type="button">只显示可用</button>' +
-      '<button class="btn tiny" id="btnVisAll" type="button">全部显示</button>' +
+      '<button class="btn tiny" id="btnVisAvail" data-act="visAvail" type="button">看板只显可用</button>' +
+      '<button class="btn tiny" id="btnVisAll" data-act="visAll" type="button">看板全显</button>' +
+      '<span class="badge det" id="orbitCount">星轨显示 ' + orbitCount + ' / ' + list.length + '</span>' +
+      '<button class="btn tiny" id="btnOrbitAvail" data-act="orbitAvail" type="button">星轨只显已安装</button>' +
+      '<button class="btn tiny" id="btnOrbitMcp" data-act="orbitMcp" type="button">星轨只显已接 MCP</button>' +
     '</div>' +
     '<div id="scanBox"></div>' +
   '</div>' +
@@ -1259,7 +1382,7 @@ function agentEditorHtml(a, ch) {
     '<input type="file" accept=".png,.jpg,.jpeg,.webp" data-role="avatarFile"></label>' +
   '</div></div>' +
   '<div class="fld" style="display:block"><div class="fld-label" style="width:auto;margin-bottom:7px">' +
-    '状态气泡文案（6 个状态）</div>' +
+    '状态气泡文案（7 个状态）</div>' +
     '<div class="bub-grid">' + BUBBLE_KEYS.map((b) =>
       '<div class="bub-item"><label>' + esc(b.label) + '</label>' +
       '<input type="text" data-bub="' + b.k + '" value="' + esc(bubbles[b.k] || "") + '"></div>').join("") +
@@ -1281,29 +1404,59 @@ function updateVisCount() {
   const shown = list.filter((a) => a.visible === true).length;
   el.textContent = "看板显示 " + shown + " / " + list.length;
 }
+function updateOrbitCount() {
+  const el = $("orbitCount");
+  if (!el) return;
+  const list = (APP.data.catalog && APP.data.catalog.agents) || [];
+  const shown = list.filter((a) => a.orbit_visible !== undefined ? (a.orbit_visible === true) : !!(a.available || a.mcp_installed || a.origin === "custom")).length;
+  el.textContent = "星轨显示 " + shown + " / " + list.length;
+}
 
 function bindAgents() {
   const box = $("secBody");
 
-  // 「在看板显示」开关：即时写入 ui_state.json，立即对中控墙生效，不走保存流程
+  // 「在看板显示」与「在星轨显示」开关：即时写入 ui_state.json，不走保存流程
   onSec("agents", "change", async (ev) => {
-    const cb = ev.target.closest('[data-act="visible"]');
-    if (!cb) return;
-    const row = cb.closest(".ag-row");
-    const id = row.dataset.id;
-    cb.disabled = true;
-    const patch = {};
-    patch[id] = cb.checked;
-    const r = await save("/api/ui/state", { agents: { visible: patch } });
-    cb.disabled = false;
-    if (r.ok) {
-      const a = (APP.data.catalog.agents || []).find((x) => x.id === id);
-      if (a) a.visible = cb.checked;
-      row.classList.toggle("off", !cb.checked);
-      updateVisCount();
-      toast((cb.checked ? "已显示 " : "已隐藏 ") + id + "（看板立即生效）", false);
-    } else {
-      cb.checked = !cb.checked;
+    const cbVis = ev.target.closest('[data-act="visible"]');
+    if (cbVis) {
+      const row = cbVis.closest(".ag-row");
+      const id = row.dataset.id;
+      cbVis.disabled = true;
+      const patch = {};
+      patch[id] = cbVis.checked;
+      const r = await save("/api/ui/state", { agents: { visible: patch } });
+      cbVis.disabled = false;
+      if (r.ok) {
+        const a = (APP.data.catalog.agents || []).find((x) => x.id === id);
+        if (a) a.visible = cbVis.checked;
+        const onOrb = a ? (a.orbit_visible !== undefined ? a.orbit_visible === true : !!(a.available || a.mcp_installed || a.origin === "custom")) : false;
+        row.classList.toggle("off", !(cbVis.checked || onOrb));
+        updateVisCount();
+        toast((cbVis.checked ? "已显示 " : "已隐藏 ") + id + "（看板立即生效）", false);
+      } else {
+        cbVis.checked = !cbVis.checked;
+      }
+      return;
+    }
+    const cbOrb = ev.target.closest('[data-act="orbit"]');
+    if (cbOrb) {
+      const row = cbOrb.closest(".ag-row");
+      const id = row.dataset.id;
+      cbOrb.disabled = true;
+      const patch = {};
+      patch[id] = cbOrb.checked;
+      const r = await save("/api/ui/state", { agents: { orbit: patch } });
+      cbOrb.disabled = false;
+      if (r.ok) {
+        const a = (APP.data.catalog.agents || []).find((x) => x.id === id);
+        if (a) a.orbit_visible = cbOrb.checked;
+        const onVis = a ? (a.visible === true) : false;
+        row.classList.toggle("off", !(onVis || cbOrb.checked));
+        updateOrbitCount();
+        toast((cbOrb.checked ? "已加入星轨：" : "已从星轨隐藏：") + id + "（星轨立即生效）", false);
+      } else {
+        cbOrb.checked = !cbOrb.checked;
+      }
     }
   });
 
@@ -1312,7 +1465,7 @@ function bindAgents() {
     if (!b) return;
     const act = b.dataset.act;
 
-    // 「只显示可用」/「全部显示」：批量设置看板显示
+    // 「看板只显可用」/「看板全显」：批量设置看板显示
     if (act === "visAvail" || act === "visAll") {
       const patch = {};
       (APP.data.catalog.agents || []).forEach((a) => {
@@ -1324,7 +1477,26 @@ function bindAgents() {
       if (r.ok) {
         (APP.data.catalog.agents || []).forEach((a) => { a.visible = !!patch[a.id]; });
         paintSec("agents");
-        toast(act === "visAll" ? "已让全部 Agent 显示在看板上" : "只显示可用的 Agent", false);
+        toast(act === "visAll" ? "已让全部 Agent 显示在看板上" : "看板只显示可用的 Agent", false);
+      }
+      return;
+    }
+
+    // 「星轨只显已安装」/「星轨只显已接 MCP」：批量设置星轨显示
+    if (act === "orbitAvail" || act === "orbitMcp") {
+      const patch = {};
+      (APP.data.catalog.agents || []).forEach((a) => {
+        patch[a.id] = act === "orbitMcp"
+          ? !!a.mcp_installed
+          : !!(a.available || a.origin === "custom");
+      });
+      b.disabled = true;
+      const r = await save("/api/ui/state", { agents: { orbit: patch } });
+      b.disabled = false;
+      if (r.ok) {
+        (APP.data.catalog.agents || []).forEach((a) => { a.orbit_visible = !!patch[a.id]; });
+        paintSec("agents");
+        toast(act === "orbitMcp" ? "星轨已设为只显示已接入 MCP 的 Agent" : "星轨已设为只显示已安装的 Agent", false);
       }
       return;
     }
@@ -1632,7 +1804,7 @@ function readB64(file) {
 }
 
 /* ============================================================
-   8. 语音
+   8. 语音（统一读写 ui_state.json.voice，并通过 SSE 实时同步到主页）
    ============================================================ */
 const VOICE_ACTIONS = [
   { k: "dispatch", label: "dispatch 派单" },
@@ -1640,14 +1812,62 @@ const VOICE_ACTIONS = [
   { k: "complete", label: "complete 完成" },
   { k: "alert",    label: "alert 告警" },
 ];
+const VOICE_LANGS = ["zh", "ja"];
+const VOICE_LANG_LBL = { zh: "中", ja: "日" };
+const VOICE_CORE_CLIENTS = ["antigravity", "claude", "codex", "deepseek", "codebuddy", "doubao"];
+
+function normVoiceVol(raw, fallback) {
+  let n = parseFloat(raw);
+  if (isNaN(n)) return fallback == null ? 0.7 : fallback;
+  if (n > 1.01) n = n / 100;
+  return Math.round(Math.max(0, Math.min(1, n)) * 100) / 100;
+}
+function voiceState() {
+  const srv = (APP.data.layout && APP.data.layout.voice) || null;
+  let lsMap = {};
+  try { lsMap = JSON.parse(localStorage.getItem("dd_voice_lang_map") || "{}") || {}; } catch (_) { lsMap = {}; }
+  const mode = (srv && ["off", "coop", "always"].indexOf(srv.mode) >= 0)
+    ? srv.mode : (localStorage.getItem("dd_voice_mode") || "coop");
+  const vol = (srv && typeof srv.volume === "number")
+    ? normVoiceVol(srv.volume, 0.7) : normVoiceVol(localStorage.getItem("dd_voice_vol"), 0.7);
+  const langMap = Object.assign({}, lsMap, (srv && srv.lang_map) || {});
+  return { mode, volume: vol, lang_map: langMap };
+}
+async function pushVoicePrefs(partial) {
+  const cur = voiceState();
+  const nextMode = partial.mode != null ? partial.mode : cur.mode;
+  const nextVol = partial.volume != null ? normVoiceVol(partial.volume, cur.volume) : cur.volume;
+  const nextMap = Object.assign({}, cur.lang_map, partial.lang_map || {});
+  APP.data.layout = APP.data.layout || {};
+  APP.data.layout.voice = { mode: nextMode, volume: nextVol, lang_map: nextMap };
+  try {
+    localStorage.setItem("dd_voice_mode", nextMode);
+    localStorage.setItem("dd_voice_vol", String(nextVol));
+    localStorage.setItem("dd_voice_lang_map", JSON.stringify(nextMap));
+  } catch (_) {}
+  const body = { voice: {} };
+  if (partial.mode != null) body.voice.mode = nextMode;
+  if (partial.volume != null) body.voice.volume = nextVol;
+  if (partial.lang_map != null) body.voice.lang_map = partial.lang_map;
+  await save("/api/ui/state", body);
+}
 function voiceClients() {
   const snd = APP.data.sounds || {};
   const fromSounds = Object.keys(snd.clients || {});
   const fromCat = (APP.data.catalog && APP.data.catalog.agents || []).map((a) => a.id);
   const all = [];
+  VOICE_CORE_CLIENTS.forEach((c) => { if (all.indexOf(c) < 0) all.push(c); });
   fromSounds.forEach((c) => { if (all.indexOf(c) < 0) all.push(c); });
   fromCat.forEach((c) => { if (all.indexOf(c) < 0) all.push(c); });
   return all;
+}
+function voiceLangClients() {
+  const snd = APP.data.sounds || {};
+  const fromSounds = Object.keys(snd.clients || {});
+  const out = [];
+  VOICE_CORE_CLIENTS.forEach((c) => { if (out.indexOf(c) < 0) out.push(c); });
+  fromSounds.forEach((c) => { if (out.indexOf(c) < 0) out.push(c); });
+  return out;
 }
 function voiceLangs(client) {
   const snd = APP.data.sounds || {};
@@ -1670,14 +1890,62 @@ function voicePref(client, lang, action) {
   const p = ((APP.data.prefs || {})[client] || {})[lang] || {};
   return p[action] || "";
 }
-function htmlVoice() {
-  const mode = localStorage.getItem("dd_voice_mode") || "coop";
-  const vol = clampNum(localStorage.getItem("dd_voice_vol") || "80", 0, 100);
-  const clients = voiceClients();
+function pickPreviewUrl(onlyClient) {
   const snd = APP.data.sounds || {};
+  const vs = voiceState();
+  const buckets = snd.clients || {};
+  const candidates = onlyClient ? [onlyClient] : voiceLangClients().concat(Object.keys(buckets));
+  const seen = {};
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!c || seen[c] || !buckets[c]) continue;
+    seen[c] = 1;
+    const prefLang = vs.lang_map[c] || "zh";
+    const langOrder = [prefLang];
+    VOICE_LANGS.forEach((l) => { if (langOrder.indexOf(l) < 0) langOrder.push(l); });
+    langOrder.push("*");
+    for (let j = 0; j < langOrder.length; j++) {
+      const lg = langOrder[j];
+      const b = buckets[c][lg];
+      if (!b) continue;
+      for (let k = 0; k < VOICE_ACTIONS.length; k++) {
+        const arr = b[VOICE_ACTIONS[k].k] || [];
+        if (arr.length) return { url: arr[0], client: c, lang: lg };
+      }
+    }
+  }
+  return null;
+}
+function htmlVoice() {
+  const vs = voiceState();
+  const mode = vs.mode;
+  const vol = Math.round(vs.volume * 100);
+  const clients = voiceClients();
+  const langClients = voiceLangClients();
+  const snd = APP.data.sounds || {};
+  const buckets = snd.clients || {};
+
+  const firstLg = vs.lang_map[langClients[0]] || "zh";
+  const allUniform = langClients.every((c) => (vs.lang_map[c] || "zh") === firstLg) ? firstLg : "";
+
+  const langGridHtml = langClients.map((c) => {
+    const agent = ((APP.data.catalog && APP.data.catalog.agents) || []).find((x) => x.id === c) || { id: c, label: c, short: c };
+    const bucket = buckets[c] || {};
+    const curLg = vs.lang_map[c] || "zh";
+    const btns = VOICE_LANGS.map((l) => {
+      const has = !!(bucket[l] && Object.keys(bucket[l]).length);
+      const cls = "vlang-btn" + (curLg === l ? " on" : "") + (has ? "" : " mute");
+      const tip = has ? ((agent.label || c) + " 使用" + VOICE_LANG_LBL[l] + "语") : ((agent.label || c) + " 暂无" + VOICE_LANG_LBL[l] + "语音频");
+      return '<button class="' + cls + '" type="button" data-vlang-c="' + esc(c) + '" data-vlang="' + l + '" title="' + esc(tip) + '">' + VOICE_LANG_LBL[l] + '</button>';
+    }).join("");
+    return '<div class="vlang-cell">' +
+      '<span class="vlang-name" title="' + esc(agent.label || c) + '">' + esc(agent.short || agent.label || c) + '</span>' +
+      btns +
+      '<button class="btn tiny" type="button" data-vtry-c="' + esc(c) + '" title="试听">♪</button>' +
+    '</div>';
+  }).join("");
 
   const blocks = clients.map((c) => {
-    const files = voiceFiles(c, "", ""); // 仅用于占位，避免未使用告警
     const langs = voiceLangs(c);
     let total = 0;
     langs.forEach((l) => VOICE_ACTIONS.forEach((a) => { total += voiceFiles(c, l, a.k).length; }));
@@ -1729,9 +1997,9 @@ function htmlVoice() {
 
   return '' +
   '<div class="card">' +
-    '<div class="card-title">全局播报</div>' +
-    '<p class="card-note">这三项是本机浏览器偏好（localStorage），不写入 config.json。</p>' +
-    '<div class="fld"><div class="fld-label">模式</div><div class="fld-ctl">' +
+    '<div class="card-title">全局播报与语言</div>' +
+    '<p class="card-note">保存至 ui_state.json，并通过 SSE 实时同步到主页与所有窗口。</p>' +
+    '<div class="fld"><div class="fld-label">播报模式</div><div class="fld-ctl">' +
       '<select id="vMode" style="max-width:220px">' +
         '<option value="off"' + (mode === "off" ? " selected" : "") + '>off · 完全静音</option>' +
         '<option value="coop"' + (mode === "coop" ? " selected" : "") + '>coop · 仅协作事件播报</option>' +
@@ -1742,6 +2010,11 @@ function htmlVoice() {
       '<span class="val" id="vVolVal">' + vol + '%</span>' +
       '<button class="btn tiny" id="btnTry" type="button">试听</button>' +
     '</div></div>' +
+    '<div class="fld" style="display:block"><div class="fld-label" style="width:auto;display:flex;align-items:center;gap:8px;margin-bottom:6px">' +
+      '<span>语音语言（中 / 日）</span>' +
+      '<button class="vlang-btn' + (allUniform === "zh" ? " on" : "") + '" type="button" data-vlang-all="zh">全中</button>' +
+      '<button class="vlang-btn' + (allUniform === "ja" ? " on" : "") + '" type="button" data-vlang-all="ja">全日</button>' +
+    '</div><div class="vlang-grid">' + langGridHtml + '</div></div>' +
     '<p class="hint">素材目录：<code style="font-family:var(--mono)">' + esc(snd.dir || "sounds/") + '</code>' +
       '　共 ' + (snd.total || 0) + ' 个文件</p>' +
   '</div>' +
@@ -1751,46 +2024,57 @@ function htmlVoice() {
     blocks +
   '</div>';
 }
+function playVoicePreview(onlyClient) {
+  const hit = pickPreviewUrl(onlyClient);
+  if (!hit) { toast(onlyClient ? (onlyClient + " 暂无可用音频") : "sounds/ 下还没有任何音频文件", true); return; }
+  try {
+    const a = new Audio(apiUrl(hit.url));
+    a.volume = voiceState().volume;
+    a.play().catch(() => toast("浏览器拦截了自动播放，请先点一下页面再试", true));
+    toast("试听：" + hit.client + " · " + (hit.lang === "ja" ? "日语" : (hit.lang === "zh" ? "中文" : hit.lang)), false);
+  } catch (_) { toast("试听失败", true); }
+}
 function bindVoice() {
   const box = $("secBody");
   const mode = $("vMode");
-  if (mode) mode.addEventListener("change", () => {
-    localStorage.setItem("dd_voice_mode", mode.value);
-    toast("播报模式已记录：" + mode.value, false);
+  if (mode) mode.addEventListener("change", async () => {
+    await pushVoicePrefs({ mode: mode.value });
+    toast("播报模式已同步：" + mode.value, false);
   });
   const vol = $("vVol");
   if (vol) {
     vol.addEventListener("input", () => { $("vVolVal").textContent = vol.value + "%"; });
-    vol.addEventListener("change", () => {
-      localStorage.setItem("dd_voice_vol", vol.value);
-      toast("音量已记录：" + vol.value + "%", false);
+    vol.addEventListener("change", async () => {
+      await pushVoicePrefs({ volume: parseFloat(vol.value) / 100 });
+      toast("音量已同步：" + vol.value + "%", false);
     });
   }
   const tryBtn = $("btnTry");
-  if (tryBtn) tryBtn.addEventListener("click", () => {
-    const snd = APP.data.sounds || {};
-    let url = "";
-    const cl = Object.keys(snd.clients || {});
-    for (let i = 0; i < cl.length && !url; i++) {
-      const langs = Object.keys(snd.clients[cl[i]] || {});
-      for (let j = 0; j < langs.length && !url; j++) {
-        const acts = Object.keys(snd.clients[cl[i]][langs[j]] || {});
-        for (let k = 0; k < acts.length && !url; k++) {
-          const arr = snd.clients[cl[i]][langs[j]][acts[k]] || [];
-          if (arr.length) url = arr[0];
-        }
-      }
-    }
-    if (!url) { toast("sounds/ 下还没有任何音频文件", true); return; }
-    try {
-      const a = new Audio(apiUrl(url));
-      a.volume = clampNum(localStorage.getItem("dd_voice_vol") || "80", 0, 100) / 100;
-      a.play().catch(() => toast("浏览器拦截了自动播放，请先点一下页面再试", true));
-      toast("试听：" + url, false);
-    } catch (_) { toast("试听失败", true); }
-  });
+  if (tryBtn) tryBtn.addEventListener("click", () => playVoicePreview(null));
 
   onSec("voice", "click", async (ev) => {
+    const tryC = ev.target.closest("[data-vtry-c]");
+    if (tryC) { playVoicePreview(tryC.dataset.vtryC); return; }
+    const allBtn = ev.target.closest("[data-vlang-all]");
+    if (allBtn) {
+      const lg = allBtn.dataset.vlangAll;
+      const patch = {};
+      voiceLangClients().forEach((c) => { patch[c] = lg; });
+      await pushVoicePrefs({ lang_map: patch });
+      paintSec("voice");
+      toast(lg === "ja" ? "已全部切换为日语语音" : "已全部切换为中文语音", false);
+      return;
+    }
+    const langBtn = ev.target.closest("[data-vlang-c][data-vlang]");
+    if (langBtn) {
+      const c = langBtn.dataset.vlangC, lg = langBtn.dataset.vlang;
+      const patch = {};
+      patch[c] = lg;
+      await pushVoicePrefs({ lang_map: patch });
+      paintSec("voice");
+      toast("已切换 " + c + " 为" + (lg === "ja" ? "日语" : "中文") + "语音", false);
+      return;
+    }
     const head = ev.target.closest("[data-voice]");
     if (head) {
       const c = head.dataset.voice;
@@ -2052,7 +2336,7 @@ async function refreshWeather() {
 }
 
 /* ============================================================
-   11. 消息与 MCP
+   11. MCP 与互通（内置完整 MCP 一键接入管理 + 互通参数）
    ============================================================ */
 const MSG_NUM = [
   { k: "max_passes", label: "最大连续传递次数", desc: "单条对话链最多自动传递几次，防死循环", min: 1, max: 100 },
@@ -2061,42 +2345,147 @@ const MSG_NUM = [
   { k: "max_text_chars", label: "单条文本上限", desc: "超长消息被截断", min: 100, max: 1000000, unit: "字符" },
   { k: "journal_keep", label: "落盘历史条数", desc: "messages-journal.json 只保留最近 N 条", min: 1, max: 500 },
 ];
+const RUNNER_META = {
+  enabled: { label: "启用 CLI 自动派单", desc: "允许仪表盘后台唤醒客户端 CLI 跑一轮" },
+  default_timeout_sec: { label: "默认超时（秒）", desc: "单次 CLI 执行超时上限" },
+  codex_effort: { label: "Codex 推理档位", opts: ["low", "medium", "high", "xhigh"] },
+  codex_sandbox: { label: "Codex 沙盒模式", opts: ["workspace-write", "read-only", "danger-full-access"] },
+  codex_network: { label: "Codex 允许联网", desc: "仅在 workspace-write 下生效" },
+  claude_permission_mode: { label: "Claude 权限模式", opts: ["dontAsk", "default", "acceptEdits", "bypassPermissions"] },
+  codebuddy_permission_mode: { label: "CodeBuddy 权限模式", opts: ["dontAsk", "default", "acceptEdits", "bypassPermissions"] },
+  doubao_transport: { label: "豆包传输协议", opts: ["acp", "cli"] },
+  doubao_permission_mode: { label: "豆包权限模式", opts: ["bypass_permissions", "auto", "default", "plan"] },
+  doubao_effort: { label: "豆包推理档位", opts: ["low", "medium", "high"] },
+  doubao_model: { label: "豆包默认模型", desc: "留空使用豆包默认模型" },
+};
+function clientLabelOf(cid) {
+  const mcp = (APP.mcpData && APP.mcpData.clients) || [];
+  const hitM = mcp.find((x) => x.id === cid);
+  if (hitM && hitM.name) return hitM.name;
+  const cat = (APP.data.catalog && APP.data.catalog.agents) || [];
+  const hitC = cat.find((x) => x.id === cid);
+  if (hitC && hitC.label) return hitC.label;
+  if (cid === "custom") return "自定义脚本";
+  return cid;
+}
+function mcpClientListHtml() {
+  const md = APP.mcpData;
+  if (!md) return '<div class="empty">正在检测本机客户端…</div>';
+  const all = md.clients || [];
+  const f = APP.mcpFilter || "detected";
+  let rows = all;
+  if (f === "detected") rows = all.filter((c) => c.available || c.tier === "primary");
+  else if (f === "installed") rows = all.filter((c) => c.installed);
+  return rows.map((c) => {
+    const badges = [
+      c.installed ? '<span class="badge ok">已接入</span>' : "",
+      c.available ? '<span class="badge det">本机已安装</span>' : '<span class="badge">未检测到</span>',
+    ].join("");
+    const btn = c.installed
+      ? '<button class="btn danger tiny" data-mcp-act="uninstall" data-mcp-cid="' + esc(c.id) + '" type="button">移除 MCP</button>'
+      : '<button class="btn ok tiny" data-mcp-act="install" data-mcp-cid="' + esc(c.id) + '" type="button">一键添加</button>';
+    return '<div class="mcp-row' + (c.installed ? " installed" : "") + '">' +
+      agentIconHtml({ id: c.id, label: c.name }) +
+      '<div class="mcp-info">' +
+        '<div class="mcp-name"><span>' + esc(c.name) + '</span>' + badges + '</div>' +
+        '<div class="mcp-path" title="' + esc(c.config_path) + '">' + esc(c.config_path) + '</div>' +
+        '<div class="mcp-note">' + esc(c.notes) + '</div>' +
+      '</div>' +
+      '<div class="mcp-act">' + btn + '</div>' +
+    '</div>';
+  }).join("") || '<div class="empty">当前筛选下没有客户端</div>';
+}
+function mergedMsgClientIds() {
+  const c = cfg();
+  const cfgClients = (c.messaging && c.messaging.clients) || {};
+  const ids = [];
+  const add = (id) => { if (id && ids.indexOf(id) < 0) ids.push(id); };
+  Object.keys(cfgClients).forEach(add);
+  ((APP.mcpData && APP.mcpData.clients) || []).forEach((cl) => {
+    if (cl.tier === "primary" || cl.available || cl.installed) add(cl.id);
+  });
+  ((APP.data.catalog && APP.data.catalog.agents) || []).forEach((a) => {
+    if (a.available || a.origin === "custom") add(a.id);
+  });
+  return ids;
+}
 function htmlMessaging() {
   const c = cfg();
   const m = c.messaging || {};
   const clients = m.clients || {};
   const runner = m.cli_runner || {};
   const mode = m.require_reply_mode || "when_needed";
+  const md = APP.mcpData;
+  const allMcp = (md && md.clients) || [];
+  const installedCnt = allMcp.filter((x) => x.installed).length;
+  const detectedCnt = allMcp.filter((x) => x.available).length;
+  const hookOn = !!(md && md.claude_hook_installed);
+  const f = APP.mcpFilter || "detected";
+  const jsonTxt = md ? JSON.stringify(md.generic_json || {}, null, 2) : "加载中…";
 
-  const clientRows = Object.keys(clients).map((k) => {
-    const on = clients[k] && clients[k].enabled !== false;
-    return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+  const msgClientIds = mergedMsgClientIds();
+  const clientRows = msgClientIds.map((k) => {
+    const on = !(clients[k] && clients[k].enabled === false);
+    const lbl = clientLabelOf(k);
+    return '<div class="fld"><div class="fld-label">' + esc(lbl) +
+      (lbl !== k ? '<small>' + esc(k) + '</small>' : '') + '</div><div class="fld-ctl">' +
       '<input type="checkbox" data-msgcli="' + esc(k) + '"' + (on ? " checked" : "") + '>' +
       '<span class="hint">关闭后该客户端不参与跨 Agent 互通</span></div></div>';
-  }).join("") || '<div class="empty">messaging.clients 为空</div>';
+  }).join("") || '<div class="empty">暂无客户端</div>';
 
   const runnerRows = Object.keys(runner).map((k) => {
     const v = runner[k];
+    const meta = RUNNER_META[k] || {};
+    const labelHtml = '<div class="fld-label">' + esc(meta.label || k) +
+      '<small>' + esc(meta.desc || k) + '</small></div>';
     if (typeof v === "boolean") {
-      return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+      return '<div class="fld">' + labelHtml + '<div class="fld-ctl">' +
         '<input type="checkbox" data-runner="' + esc(k) + '" data-kind="bool"' + (v ? " checked" : "") + '>' +
         '</div></div>';
     }
     if (typeof v === "number") {
-      return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+      return '<div class="fld">' + labelHtml + '<div class="fld-ctl">' +
         '<input type="number" data-runner="' + esc(k) + '" data-kind="num" value="' + v + '" step="1">' +
         '</div></div>';
     }
-    return '<div class="fld"><div class="fld-label">' + esc(k) + '</div><div class="fld-ctl">' +
+    if (Array.isArray(meta.opts)) {
+      const opts = meta.opts.indexOf(String(v)) >= 0 ? meta.opts : [String(v)].concat(meta.opts);
+      return '<div class="fld">' + labelHtml + '<div class="fld-ctl">' +
+        '<select data-runner="' + esc(k) + '" data-kind="str" style="max-width:220px">' +
+        opts.map((o) => '<option value="' + esc(o) + '"' + (String(v) === o ? " selected" : "") + '>' + esc(o) + '</option>').join("") +
+        '</select></div></div>';
+    }
+    return '<div class="fld">' + labelHtml + '<div class="fld-ctl">' +
       '<input type="text" data-runner="' + esc(k) + '" data-kind="str" value="' + esc(v) +
       '" style="max-width:220px"></div></div>';
   }).join("") || '<div class="empty">cli_runner 未配置</div>';
 
   return '' +
   '<div class="card">' +
-    '<div class="card-title">MCP 一键接入</div>' +
-    '<p class="card-note">打开独立的 MCP 管理窗口：自动备份 .bak、原子写入、保留已有 MCP 配置。</p>' +
-    '<button class="btn primary" id="btnOpenMcp" type="button">打开 MCP 管理窗口</button>' +
+    '<div class="card-title">Agent MCP 一键接入管理 <span class="mode-tag imm">操作即时生效</span>' +
+      '<button class="btn tiny" id="btnMcpRefresh" type="button" style="margin-left:auto">刷新检测</button></div>' +
+    '<p class="card-note">自动备份 .bak · 原子写入 · 保留已有其他 MCP 配置。</p>' +
+    '<div class="mcp-toolbar">' +
+      '<button class="mcp-fbtn' + (f === "detected" ? " active" : "") + '" data-mcp-filter="detected" type="button">本机已检测</button>' +
+      '<button class="mcp-fbtn' + (f === "all" ? " active" : "") + '" data-mcp-filter="all" type="button">全部客户端 (' + allMcp.length + ')</button>' +
+      '<button class="mcp-fbtn' + (f === "installed" ? " active" : "") + '" data-mcp-filter="installed" type="button">已接入</button>' +
+      '<span class="mcp-stat">' + (md ? ("已检测 " + detectedCnt + " · 已接入 " + installedCnt) : "检测中…") + '</span>' +
+    '</div>' +
+    '<div class="mcp-row hook-row">' +
+      '<div class="mcp-info">' +
+        '<div class="mcp-name"><span>Claude Code 自动领信续跑（Stop Hook，可选）</span>' +
+          '<span class="badge' + (hookOn ? " ok" : "") + '">' + (hookOn ? "已开启" : "未开启") + '</span></div>' +
+        '<div class="mcp-note">开启后，Claude Code 每轮回答结束会自动领取其他 Agent 发来的消息作为下一轮输入继续执行。</div>' +
+      '</div>' +
+      '<div class="mcp-act"><button class="btn ' + (hookOn ? "danger" : "ok") + ' tiny" id="btnClaudeHook" type="button">' +
+        (hookOn ? "关闭 Hook" : "开启 Hook") + '</button></div>' +
+    '</div>' +
+    '<div id="mcpClientList">' + mcpClientListHtml() + '</div>' +
+    '<details class="mcp-manual">' +
+      '<summary><span>通用 MCP JSON 配置（供其他客户端手动粘贴）</span>' +
+      '<button class="btn tiny" id="btnMcpCopyJson" type="button">复制 JSON</button></summary>' +
+      '<pre class="mcp-code">' + esc(jsonTxt) + '</pre>' +
+    '</details>' +
   '</div>' +
   '<div class="card">' +
     '<div class="card-title">互通总开关</div>' +
@@ -2124,18 +2513,23 @@ function htmlMessaging() {
   '</div>' +
   '<div class="card">' +
     '<div class="card-title">按客户端开关</div>' +
-    '<p class="card-note">来自 config.json 的 messaging.clients；新增 Agent 默认启用。</p>' +
+    '<p class="card-note">自动合并 config.json 与本机已检测到的客户端；保存后写入 config.json。</p>' +
     clientRows +
   '</div>' +
   '<div class="card">' +
     '<div class="card-title">CLI 主动派单（cli_runner）</div>' +
-    '<p class="card-note">允许把消息直接交给各客户端的命令行执行器跑一轮。字段按 config.json 实际内容渲染。</p>' +
+    '<p class="card-note">允许把消息直接交给各客户端的命令行执行器跑一轮。</p>' +
     runnerRows +
   '</div>';
 }
+async function reloadMcpStatus() {
+  try {
+    APP.mcpData = await apiGet("/api/mcp/status");
+  } catch (_) {}
+  if (APP.sec === "messaging") paintSec("messaging");
+}
 function bindMessaging() {
   bindGenericNumRange("messaging");
-  const box = $("secBody");
 
   const en = $("msgEnabled");
   if (en) en.addEventListener("change", () => markDirty("messaging", "messaging.enabled", en.checked));
@@ -2144,18 +2538,53 @@ function bindMessaging() {
   const ac = $("msgActive");
   if (ac) ac.addEventListener("change", () => markDirty("messaging", "messaging.allow_active_delivery", ac.checked));
 
+  const rf = $("btnMcpRefresh");
+  if (rf) rf.addEventListener("click", async () => { rf.disabled = true; await reloadMcpStatus(); toast("已刷新 MCP 检测结果", false); });
+
+  const hookBtn = $("btnClaudeHook");
+  if (hookBtn) hookBtn.addEventListener("click", async () => {
+    const hookOn = !!(APP.mcpData && APP.mcpData.claude_hook_installed);
+    hookBtn.disabled = true;
+    const r = await save("/api/mcp/claude_hook", { enable: !hookOn });
+    hookBtn.disabled = false;
+    if (r.ok) { toast(r.data.message || "已更新 Hook 状态", false); await reloadMcpStatus(); }
+  });
+
+  const copyBtn = $("btnMcpCopyJson");
+  if (copyBtn) copyBtn.addEventListener("click", async (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    const txt = APP.mcpData ? JSON.stringify(APP.mcpData.generic_json || {}, null, 2) : "";
+    try { await navigator.clipboard.writeText(txt); toast("已复制通用 MCP JSON", false); }
+    catch (_) { toast("复制失败，请手动选中复制", true); }
+  });
+
+  onSec("messaging", "click", async (ev) => {
+    const fb = ev.target.closest("[data-mcp-filter]");
+    if (fb) {
+      APP.mcpFilter = fb.dataset.mcpFilter;
+      paintSec("messaging");
+      return;
+    }
+    const mb = ev.target.closest("[data-mcp-act]");
+    if (mb) {
+      const act = mb.dataset.mcpAct, cid = mb.dataset.mcpCid;
+      mb.disabled = true;
+      const r = await save(act === "install" ? "/api/mcp/install" : "/api/mcp/uninstall", { client: cid });
+      mb.disabled = false;
+      if (r.ok) { toast(r.data.message || "操作成功", false); await reloadMcpStatus(); }
+    }
+  });
+
   onSec("messaging", "change", (ev) => {
     const t = ev.target;
     if (t.dataset.msgcli) {
       const k = t.dataset.msgcli;
       const p = pend("messaging");
       if (!p.messaging) p.messaging = {};
-      /* 服务端对 messaging 的子表是「整键替换」：只回传被点的那一个客户端，
-         会把其余客户端的配置一起抹掉。所以这里回传完整的 clients 表。 */
       const all = { ...((cfg().messaging || {}).clients || {}) };
-      Object.keys(all).forEach((id) => {
+      mergedMsgClientIds().forEach((id) => {
         const box = document.querySelector('[data-msgcli="' + id + '"]');
-        all[id] = { enabled: box ? box.checked : (all[id] && all[id].enabled !== false) };
+        all[id] = { enabled: box ? box.checked : !(all[id] && all[id].enabled === false) };
       });
       all[k] = { enabled: t.checked };
       p.messaging.clients = all;
@@ -2167,7 +2596,6 @@ function bindMessaging() {
       let v = t.value;
       if (kind === "bool") v = t.checked;
       else if (kind === "num") v = parseFloat(t.value) || 0;
-      /* cli_runner 同理：整键替换会丢其它字段，回传完整对象 */
       const full = { ...((cfg().messaging || {}).cli_runner || {}) };
       full[k] = v;
       const p = pend("messaging");
@@ -2175,12 +2603,6 @@ function bindMessaging() {
       p.messaging.cli_runner = full;
       markDirty("messaging", null, null);
     }
-  });
-
-  const open = $("btnOpenMcp");
-  if (open) open.addEventListener("click", () => {
-    if (IN_HOST) postHost({ type: "open_mcp" });
-    else window.open(apiUrl("/mcp.html"), "_blank");
   });
 }
 
@@ -2398,10 +2820,6 @@ function syncHostUi() {
       $("opRange").value = String(pct);
       if ($("opVal")) $("opVal").textContent = pct + "%";
     }
-    if (typeof h.locked === "boolean" && $("ckLock")) $("ckLock").checked = h.locked;
-    if (typeof h.autostart === "boolean" && $("ckAuto")) $("ckAuto").checked = h.autostart;
-  }
-  if (APP.sec === "window") {
     if (typeof h.scale === "number" && $("scRange")) {
       const v = clampScaleLocal(h.scale);
       $("scRange").value = String(v);
@@ -2412,6 +2830,23 @@ function syncHostUi() {
       if (seg) seg.querySelectorAll("[data-shape]").forEach((b) =>
         b.classList.toggle("active", b.dataset.shape === h.mode));
     }
+    if (Array.isArray(h.monitors) && h.monitors.length && $("selMonitor")) {
+      const sel = $("selMonitor");
+      const curHtml = sel.innerHTML;
+      const nextHtml = h.monitors.map((m) =>
+        '<option value="' + m.index + '">' + esc(m.label || ("显示器 " + (m.index + 1))) + '</option>'
+      ).join("");
+      if (curHtml !== nextHtml) sel.innerHTML = nextHtml;
+      if (typeof h.monitor === "number") sel.value = String(h.monitor);
+      if (IN_HOST) sel.disabled = false;
+    }
+    if (h.corner && $("selCorner")) {
+      $("selCorner").value = h.corner;
+      if (IN_HOST) $("selCorner").disabled = false;
+    }
+    if (typeof h.locked === "boolean" && $("ckLock")) $("ckLock").checked = h.locked;
+    if (typeof h.autostart === "boolean" && $("ckAuto")) $("ckAuto").checked = h.autostart;
+    if (typeof h.auto_start_service === "boolean" && $("ckAutoSvc")) $("ckAutoSvc").checked = h.auto_start_service;
   }
 }
 
@@ -2420,13 +2855,22 @@ function bindHostMessages() {
   window.chrome.webview.addEventListener("message", (ev) => {
     let msg = ev.data;
     if (typeof msg === "string") { try { msg = JSON.parse(msg); } catch (_) { return; } }
-    if (!msg || msg.type !== "state") return;
+    if (!msg) return;
+    if (msg.type === "navigate" && msg.sec) {
+      switchSec(String(msg.sec));
+      return;
+    }
+    if (msg.type !== "state") return;
     if (msg.mode) APP.host.mode = msg.mode;
     if (msg.theme) APP.host.theme = msg.theme;
     if (typeof msg.scale === "number") APP.host.scale = msg.scale;
     if (typeof msg.opacity === "number") APP.host.opacity = msg.opacity;
     if (typeof msg.locked === "boolean") APP.host.locked = msg.locked;
     if (typeof msg.autostart === "boolean") APP.host.autostart = msg.autostart;
+    if (typeof msg.auto_start_service === "boolean") APP.host.auto_start_service = msg.auto_start_service;
+    if (typeof msg.monitor === "number") APP.host.monitor = msg.monitor;
+    if (typeof msg.corner === "string" && msg.corner) APP.host.corner = msg.corner;
+    if (Array.isArray(msg.monitors)) APP.host.monitors = msg.monitors;
     syncHostUi();
   });
 }
@@ -2476,7 +2920,10 @@ function boot() {
     if (ev.key === "Escape" && IN_HOST) postHost({ type: "close" });
   });
 
-  switchSec("appearance");
+  const qs = new URLSearchParams(location.search);
+  const initSec = qs.get("sec") || (location.hash || "").replace(/^#/, "") || "appearance";
+  switchSec(initSec);
+  if (IN_HOST) postHost({ type: "request_state" });
   connectUiStream();
 }
 
@@ -2528,10 +2975,17 @@ function connectUiStream() {
       return;
     }
 
-    if (kind === "sounds") {
+    if (kind === "sounds" || kind === "voice") {
       if (busy) return;
-      APP.loaded.voice = false;
-      if (APP.sec === "voice") { APP.loaded.voice = false; switchSec("voice"); }
+      try {
+        const st = await apiGet("/api/ui/state").catch(() => null);
+        if (st && typeof st === "object") APP.data.layout = st;
+      } catch (_) {}
+      if (kind === "sounds") APP.loaded.voice = false;
+      if (APP.sec === "voice") {
+        if (kind === "sounds") switchSec("voice");
+        else paintSec("voice");
+      }
     }
   });
 

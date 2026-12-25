@@ -14,11 +14,70 @@
 
 | 编号 | 日期 | 摘要 | 涉及文件 |
 | --- | --- | --- | --- |
+| #006 | 2026-12-19 17:22 | 采集服务改用 pythonw 启动，并把服务默认端口和全部连接入口同步为 8780 | 宿主、服务、网页、MCP、启动/停止脚本、文档 |
 | #005 | 2026-12-17 11:20 | 修复「未协同也播报」：协作态改由真实跨 Agent 消息驱动 | `portrait.html`、`tools/test-voice-coop.js` |
 | #004 | 2026-12-16 13:43 | 合并 PR #1 并发布 v1.5.3 | `CHANGELOG.md`、`.gitignore` 等 6 文件 |
 | #003 | 2026-12-16 13:35 | 星轨节点位置固定槽位 + 弧线绕开星核 | `portrait.html` |
 | #002 | 2026-12-16 12:50 | 豆包 CLI 会话扫描补充 CLI 根 + MCP 端口自动解析 | `server.py`、`mcp_bridge.py`、`agent_bus.py` |
 | #001 | 2026-12-16 13:35 | 建立本变更记录机制 | `CHANGELOG.md` |
+
+---
+
+## #006 · 2026-12-19 17:22 · 采集服务改用 pythonw 启动 + 端口改 8780
+
+**涉及文件**：`widget-host.cs`、`widget-host.exe`、`server.py`、`start.bat`、`stop.bat`、`config.json`、`widget-host.json`、`dashboard.html`、`portrait.html`、`widget.html`、`settings.html`、`mcp.html`、`mcp_bridge.py`、`agent_bus.py`、`claude_inbox_hook.py`、`README.md`、`docs/settings-api.md`、`docs/webview2-low-integrity-0x800700AA.md`
+**备份目录**：`.backup-pythonw-20261219-154737`（配置与源码）
+**编译前二进制备份**：`widget-host.exe.pre-pythonw-20261219-172033.bak`
+
+### 现象
+
+桌面仪表「莫名其妙重启」：界面先切到本地兜底页，4~6 秒后自动恢复。
+
+### 根因
+
+宿主 `widget-host.exe` 并没有崩溃，是后端采集服务 `server.py`（`python.exe`）被**外部强杀**，宿主的看门狗（3 秒一次探活，连续 2 次失败）再把它拉起来。
+
+`server.py` 的 `sys.excepthook` / `threading.excepthook` 都正常，日志里既无 `ERROR`、无 traceback、也无「进程退出 pid=」，说明不是自崩，而是被直接终止。
+
+时间上与 **BoreManager（B1CG 资源库管理器）** 启动强相关 —— 它注册 HttpService（`http://localhost:10086/`，System 日志 HttpService Id 111/113）后约 7~9 秒，仪表必定离线：
+
+| BoreManager 注册 HttpService | 仪表离线 | 服务重新就绪 |
+| --- | --- | --- |
+| 12/14 11:10:31 | 11:10:40 | 11:10:47 |
+| 12/14 15:20:50 | 15:20:57 | 15:21:04 |
+| 12/15 15:12:16 | 15:12:23 | 15:12:29 |
+| 12/19 12:46:29 | 12:46:36 | 12:46:43 |
+| 12/19 14:21:27 | 14:21:34 | 14:21:40 |
+| 12/19 15:32:48 | 15:32:55 | 15:33:01 |
+
+反编译 `BoreManager.App.exe`（ilspycmd）后在 `BoreManager.App.Helper.CheckImageSearchHelper` 找到成因：
+
+- `StopService()` 与 `IfAutomaticEnable()` 都会 `Process.GetProcesses()` → 按 `Process.ProcessName == "python"` 过滤 → `ForEach(Process.Kill)`；
+- 它的本意只是清理自己的搜图服务（`FDA\python.exe main.py`，端口 8085），但过滤条件是**按进程名全机匹配**，因此把本机所有 `python.exe` 一并杀掉。
+
+关键佐证：6 次事件中 **`python.exe` 全灭、`pythonw.exe` 全活**（`seedance-gateway` 的 2 个、`NJ4 mock` 的 1 个 pythonw 进程从 13:41 起一次都没被杀）。因为 `pythonw.exe` 的 `ProcessName` 是 `pythonw`，不等于 `python`，不在匹配范围内。
+
+### 改动
+
+1. `widget-host.cs` — 源码启动分支优先尝试 `pyw -3.12`、`pyw -3`、`pythonw`，再回退至 `py`/`python`；当前机器实测走 `pyw -3.12`，实际服务进程为 `pythonw.exe`。原有 `server.exe` 优先分支保留。
+2. `start.bat` — 先用控制台 Python 验证 `psutil`，再优先调用 `pyw.exe`；不可用时寻找匹配解释器目录内的 `pythonw.exe`，最后回退控制台 Python。
+3. 服务默认端口从 8765 改为 **8780**：`server.py`、`config.json`、宿主设置和宿主探测回退值均同步。
+4. 页面/API 默认地址、MCP bridge、Agent bus、Claude hook、停止脚本及 README/API/故障排查文档也同步到 8780；保留历史变更和验收记录中的旧端口。
+
+### 验证
+
+- 用项目所需的 .NET Framework `csc.exe` 参数重新编译宿主成功；旧版另存为 `widget-host.exe.pre-pythonw-20261219-172033.bak`。
+- 独立运行 `start.bat` 实测由 `pyw.exe -3.12` 启动，服务进程是 `pythonw.exe`；8780 监听归属该进程，`/api/summary` 返回 HTTP 200。
+- 重新启动宿主后，`widget-host.log` 记录 WebView2 导航至 8780。用 `stop.bat` 停止服务后，宿主看门狗再次以 `pythonw.exe` 拉起服务；恢复后 HTTP 200。
+- `config.json` / `widget-host.json` 可解析，Python 修改文件通过语法编译检查；`mcp_bridge.resolve_api()` 解析为 8780，`agent_bus` 可导入。
+- 操作时 BoreManager 未运行，因此未声称通过 BoreManager 并行运行验证；仍需其实际启动时观察服务是否保持在线。
+
+### 已知问题
+
+- BoreManager 的触发入口未完全定位（程序做了控制流混淆，且走 MVVM 命令绑定），无法确认它究竟在哪个初始化步骤调用 `StopService()`。
+- 12/15 21:07~21:27、12/16 12:48/12:53/17:04 等几次离线**没有**对应的 BoreManager 启动记录，尚未闭环解释。
+- 宿主保留 `python.exe` 兜底；若机器缺少 `pyw`/`pythonw`，仍可能回退到可被按进程名清理的解释器。
+- 本次没有在 BoreManager 正在运行时做并行回归测试；仍需观察其后续启动时服务是否稳定。
 
 ---
 

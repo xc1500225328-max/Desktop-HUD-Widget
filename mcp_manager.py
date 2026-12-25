@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SERVER_NAME = "desktop-dashboard"
@@ -95,28 +96,245 @@ def _find_codex_bundled_exe():
     return None
 
 
-def _find_cli(name):
+_WIN_UNINSTALL_CACHE = {"ts": 0.0, "entries": []}
+_WIN_UNINSTALL_TTL = 20.0
+
+
+def _dir_has_files(path):
+    """判断目录是否存在且至少含有一个文件或子条目（防止卸载残留空目录误报）。"""
+    try:
+        p = Path(path)
+        if not p.is_dir():
+            return False
+        with os.scandir(p) as it:
+            for _ in it:
+                return True
+        return False
+    except OSError:
+        return False
+
+
+def _extract_exe_from_cmd(raw):
+    """从 DisplayIcon / UninstallString 提取真实 .exe 路径。"""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        if end > 1:
+            cand = s[1:end].strip()
+            if cand.lower().endswith(".exe"):
+                return cand
+    m = re.search(r'([A-Za-z]:\\[^",]+?\.exe)', s, re.I)
+    if m:
+        return m.group(1).strip()
+    # 去掉 DisplayIcon 尾部 ",0"
+    if "," in s:
+        left = s.split(",", 1)[0].strip().strip('"')
+        if left.lower().endswith(".exe"):
+            return left
+    if s.lower().endswith(".exe"):
+        return s.strip('"')
+    return None
+
+
+def _scan_windows_uninstall_entries():
+    """扫描 Windows 卸载注册表，只保留安装目录/exe 仍真实存在的条目（缓存 20 秒）。"""
+    if os.name != "nt":
+        return []
+    now = time.time()
+    if now - _WIN_UNINSTALL_CACHE["ts"] < _WIN_UNINSTALL_TTL:
+        return _WIN_UNINSTALL_CACHE["entries"]
+    entries = []
+    try:
+        import winreg
+    except ImportError:
+        _WIN_UNINSTALL_CACHE["ts"] = now
+        _WIN_UNINSTALL_CACHE["entries"] = entries
+        return entries
+
+    roots = [
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ]
+    for hive, subkey in roots:
+        try:
+            with winreg.OpenKey(hive, subkey) as root_key:
+                i = 0
+                while True:
+                    try:
+                        name = winreg.EnumKey(root_key, i)
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        with winreg.OpenKey(root_key, name) as item:
+                            def _q(val_name):
+                                try:
+                                    v, _ = winreg.QueryValueEx(item, val_name)
+                                    return str(v or "").strip()
+                                except OSError:
+                                    return ""
+                            disp = _q("DisplayName")
+                            if not disp:
+                                continue
+                            inst_loc = _q("InstallLocation").strip('"')
+                            disp_icon = _q("DisplayIcon")
+                            uninst = _q("UninstallString")
+                            entries.append((disp, inst_loc, disp_icon, uninst))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    _WIN_UNINSTALL_CACHE["ts"] = now
+    _WIN_UNINSTALL_CACHE["entries"] = entries
+    return entries
+
+
+def _uninstall_entry_exists(inst_loc, disp_icon, uninst):
+    """验证注册表卸载项对应的安装目录或可执行文件是否真实存在。"""
+    exe_icon = _extract_exe_from_cmd(disp_icon)
+    if exe_icon:
+        try:
+            if Path(exe_icon).is_file():
+                return True
+        except OSError:
+            pass
+    exe_uninst = _extract_exe_from_cmd(uninst)
+    if exe_uninst:
+        try:
+            if Path(exe_uninst).is_file():
+                return True
+        except OSError:
+            pass
+    if inst_loc:
+        try:
+            if _dir_has_files(inst_loc):
+                return True
+        except OSError:
+            pass
+    # 若完全没有路径字段，保守认为无效
+    return False
+
+
+def _has_installed_windows_app(exe_candidates=(), exe_dirs=(), reg_includes=(), reg_excludes=()):
+    """通过真实 exe 路径与有效注册表卸载项判断 Windows 桌面应用是否已安装。"""
+    if os.name != "nt":
+        return False
+    for raw in exe_candidates or ():
+        try:
+            p = Path(os.path.expandvars(str(raw)))
+            if p.is_file():
+                return True
+        except OSError:
+            continue
+    for raw_dir in exe_dirs or ():
+        try:
+            d = Path(os.path.expandvars(str(raw_dir)))
+            if d.is_dir():
+                for child in d.iterdir():
+                    if child.is_file() and child.suffix.lower() == ".exe":
+                        return True
+        except OSError:
+            continue
+    inc = [s.lower() for s in (reg_includes or ()) if s]
+    exc = [s.lower() for s in (reg_excludes or ()) if s]
+    if inc:
+        for disp, inst_loc, disp_icon, uninst in _scan_windows_uninstall_entries():
+            dl = disp.lower()
+            if not any(k in dl for k in inc):
+                continue
+            if any(k in dl for k in exc):
+                continue
+            if _uninstall_entry_exists(inst_loc, disp_icon, uninst):
+                return True
+    return False
+
+
+def _find_cli(name, exclude_substrs=()):
+    exc = [s.lower() for s in (exclude_substrs or ()) if s]
+
+    def _ok_path(p):
+        if not p:
+            return False
+        pl = str(p).lower()
+        return not any(x in pl for x in exc)
+
     found = shutil.which(name)
-    if found:
+    if found and _ok_path(found):
         return found
     if os.name == "nt":
-        npm_dir = _appdata() / "npm"
-        for ext in (".cmd", ".exe", ".bat"):
-            cand = npm_dir / f"{name}{ext}"
-            if cand.exists():
-                return str(cand)
+        extra_dirs = [
+            _appdata() / "npm",
+            _home() / ".local" / "bin",
+            _home() / ".cargo" / "bin",
+        ]
+        for d in extra_dirs:
+            for ext in (".cmd", ".exe", ".bat"):
+                cand = d / f"{name}{ext}"
+                if cand.exists() and _ok_path(cand):
+                    return str(cand)
         if name == "codex":
             bundled = _find_codex_bundled_exe()
-            if bundled:
+            if bundled and _ok_path(bundled):
                 return bundled
         if name == "doubao":
             env_bin = os.environ.get("DOUBAO_EXE", "").strip().strip('"')
-            if env_bin and Path(env_bin).is_file():
+            if env_bin and Path(env_bin).is_file() and _ok_path(env_bin):
                 return env_bin
             native = _localappdata() / "doubao_cli" / "app" / "current" / "doubao.exe"
-            if native.is_file():
+            if native.is_file() and _ok_path(native):
                 return str(native)
     return None
+
+
+def _has_vscode_extension(prefix):
+    """检测 VS Code / Cursor 扩展目录中是否存在指定前缀的扩展。"""
+    home = _home()
+    roots = [
+        home / ".vscode" / "extensions",
+        home / ".vscode-insiders" / "extensions",
+        home / ".cursor" / "extensions",
+    ]
+    pref_low = prefix.lower()
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            with os.scandir(root) as it:
+                for entry in it:
+                    if entry.is_dir() and entry.name.lower().startswith(pref_low):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def detect_extra_client_available(client_id):
+    """探测 CLIENT_SPECS 中不在 McpManager._specs() 内的扩展客户端是否已安装。"""
+    cid = str(client_id or "").strip().lower()
+    home = _home()
+    if cid == "qwen":
+        return bool(_find_cli("qwen") or _dir_has_files(home / ".qwen"))
+    if cid == "copilot":
+        return bool(_find_cli("copilot") or _dir_has_files(home / ".copilot"))
+    if cid == "cline":
+        return _has_vscode_extension("saoudrizwan.claude-dev")
+    if cid == "openclaw":
+        return bool(_find_cli("openclaw") or _dir_has_files(home / ".openclaw"))
+    if cid == "goose":
+        return bool(_find_cli("goose") or _dir_has_files(_xdg_config() / "goose"))
+    if cid == "droid":
+        return bool(_find_cli("droid") or _dir_has_files(home / ".factory"))
+    if cid == "hermes":
+        return bool(_find_cli("hermes") or _dir_has_files(home / ".hermes"))
+    if cid == "devin":
+        if os.environ.get("DEVIN_PROJECT_DIR", "").strip():
+            return True
+        return bool(_find_cli("devin"))
+    return False
 
 
 def _atomic_write(path, text):
@@ -176,11 +394,15 @@ class McpManager:
     def _specs(self):
         home = _home()
         appdata = _appdata()
+        localappdata = _localappdata()
+        prog_files = Path(os.environ.get("ProgramFiles") or r"C:\Program Files")
+        prog_files_x86 = Path(os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)")
         claude_dir = _claude_dir()
         codebuddy_dir = Path(os.environ.get("CODEBUDDY_CONFIG_DIR") or (home / ".codebuddy"))
         codex_dir = _codex_dir()
         dsh_dir = _expand_dsh_home()
         qoder_dir = Path(os.environ.get("QODER_CONFIG_DIR") or (home / ".qoder"))
+        qoder_cn_dir = Path(os.environ.get("QODER_CN_CONFIG_DIR") or (home / ".qoder-cn"))
         pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or (home / ".pi" / "agent"))
         opencode_dir = _xdg_config() / "opencode"
 
@@ -220,6 +442,7 @@ class McpManager:
                 "name": "DeepSeek Harness (DSH)",
                 "tier": "primary",
                 "kind": "dsh_patch_yml",
+                "cli": "dsh",
                 "config_path": dsh_dir / "cordis.patch.yml",
                 "detect_dirs": [dsh_dir],
                 "notes": "在 ~/.dsh/cordis.patch.yml 中安全维护标记块，不改动其他插件配置。",
@@ -241,7 +464,7 @@ class McpManager:
                 "kind": "doubao_acp",
                 "cli": "doubao",
                 "config_path": self.base_dir / "config.json",
-                "detect_dirs": [_localappdata() / "doubao_cli"],
+                "detect_dirs": [localappdata / "doubao_cli"],
                 "notes": "通过 doubao acp serve 动态注入 desktop-dashboard MCP 实现全双工互通；交互 TUI 也可在 /mcp 手动添加下方桥接命令。",
             },
             {
@@ -250,6 +473,15 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "cli": "cursor",
+                "strict_app_detect": True,
+                "exe_candidates": [
+                    localappdata / "Programs" / "cursor" / "Cursor.exe",
+                    localappdata / "Programs" / "Cursor" / "Cursor.exe",
+                    prog_files / "Cursor" / "Cursor.exe",
+                ],
+                "reg_includes": ["cursor"],
+                "reg_excludes": ["mouse", "pointer"],
                 "config_path": home / ".cursor" / "mcp.json",
                 "detect_dirs": [home / ".cursor"],
                 "notes": "读写 ~/.cursor/mcp.json。",
@@ -260,6 +492,11 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "exe_candidates": [
+                    localappdata / "Programs" / "WorkBuddy" / "WorkBuddy.exe",
+                    prog_files / "WorkBuddy" / "WorkBuddy.exe",
+                ],
+                "reg_includes": ["workbuddy"],
                 "config_path": home / ".workbuddy" / "mcp.json",
                 "detect_dirs": [home / ".workbuddy"],
                 "notes": "读写 ~/.workbuddy/mcp.json（首次使用需在 WorkBuddy 连接器里点一次信任）。",
@@ -270,6 +507,16 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "cli": "trae",
+                "cli_excludes": ["trae cn", "trae-cn", "trae_cn", "traecn"],
+                "strict_app_detect": True,
+                "exe_candidates": [
+                    localappdata / "Programs" / "Trae" / "Trae.exe",
+                    prog_files / "Trae" / "Trae.exe",
+                    localappdata / "Trae" / "Trae.exe",
+                ],
+                "reg_includes": ["trae"],
+                "reg_excludes": ["trae cn", "trae-cn", "trae_cn", "traecn"],
                 "config_path": appdata / "Trae" / "User" / "mcp.json",
                 "detect_dirs": [home / ".trae", appdata / "Trae"],
                 "notes": "读写 %APPDATA%\\Trae\\User\\mcp.json。",
@@ -280,6 +527,22 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "strict_app_detect": True,
+                "exe_candidates": [
+                    localappdata / "Programs" / "Trae CN" / "Trae CN.exe",
+                    localappdata / "Programs" / "Trae CN" / "Trae.exe",
+                    prog_files / "Trae CN" / "Trae CN.exe",
+                    prog_files / "Trae CN" / "Trae.exe",
+                    prog_files_x86 / "Trae CN" / "Trae CN.exe",
+                    localappdata / "Trae CN" / "Trae CN.exe",
+                ],
+                "exe_dirs": [
+                    localappdata / "Programs" / "Trae CN",
+                    prog_files / "Trae CN",
+                    localappdata / "Trae CN",
+                ],
+                "reg_includes": ["trae cn", "trae-cn", "traecn"],
+                "reg_excludes": [],
                 "config_path": appdata / "Trae CN" / "User" / "mcp.json",
                 "detect_dirs": [home / ".trae-cn", appdata / "Trae CN"],
                 "notes": "读写 %APPDATA%\\Trae CN\\User\\mcp.json。",
@@ -290,6 +553,7 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "cli": "kimi",
                 "config_path": home / ".kimi-code" / "mcp.json",
                 "detect_dirs": [home / ".kimi-code", home / ".kimi"],
                 "notes": "读写 ~/.kimi-code/mcp.json。",
@@ -310,9 +574,42 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "cli": "qoder",
+                "cli_excludes": ["qoder cn", "qoder-cn", "qoder_cn", "qodercn"],
+                "strict_app_detect": True,
+                "exe_candidates": [
+                    localappdata / "Programs" / "Qoder" / "Qoder.exe",
+                    prog_files / "Qoder" / "Qoder.exe",
+                ],
+                "reg_includes": ["qoder"],
+                "reg_excludes": ["qoder cn", "qoder-cn", "qoder_cn", "qodercn"],
                 "config_path": qoder_dir / "settings.json",
                 "detect_dirs": [qoder_dir],
                 "notes": "读写 ~/.qoder/settings.json。",
+            },
+            {
+                "id": "qoder_cn",
+                "name": "Qoder CN",
+                "tier": "extended",
+                "kind": "mcp_json",
+                "root_key": "mcpServers",
+                "strict_app_detect": True,
+                "exe_candidates": [
+                    localappdata / "Programs" / "Qoder CN" / "Qoder CN.exe",
+                    localappdata / "Programs" / "Qoder CN" / "Qoder.exe",
+                    prog_files / "Qoder CN" / "Qoder CN.exe",
+                    prog_files / "Qoder CN" / "Qoder.exe",
+                    localappdata / "Qoder CN" / "Qoder CN.exe",
+                ],
+                "exe_dirs": [
+                    localappdata / "Programs" / "Qoder CN",
+                    prog_files / "Qoder CN",
+                ],
+                "reg_includes": ["qoder cn", "qoder-cn", "qodercn"],
+                "reg_excludes": [],
+                "config_path": qoder_cn_dir / "settings.json",
+                "detect_dirs": [qoder_cn_dir],
+                "notes": "读写 ~/.qoder-cn/settings.json。",
             },
             {
                 "id": "pi",
@@ -320,6 +617,7 @@ class McpManager:
                 "tier": "extended",
                 "kind": "mcp_json",
                 "root_key": "mcpServers",
+                "cli": "pi",
                 "config_path": pi_dir / "mcp.json",
                 "detect_dirs": [pi_dir],
                 "notes": "读写 ~/.pi/agent/mcp.json。",
@@ -330,6 +628,7 @@ class McpManager:
                 "tier": "extended",
                 "kind": "opencode_json",
                 "root_key": "mcp",
+                "cli": "opencode",
                 "config_path": opencode_dir / "opencode.json",
                 "detect_dirs": [opencode_dir],
                 "notes": "读写 ~/.config/opencode/opencode.json 的 mcp 节点。",
@@ -344,12 +643,27 @@ class McpManager:
 
     # ---------- 检测客户端是否已安装 & 是否已写入 MCP ----------
     def _is_available(self, spec):
-        if spec.get("cli") and _find_cli(spec["cli"]):
-            return True
-        for d in spec.get("detect_dirs") or []:
-            if Path(d).exists():
+        if os.name == "nt" and (
+            spec.get("exe_candidates") or spec.get("exe_dirs") or spec.get("reg_includes")
+        ):
+            if _has_installed_windows_app(
+                exe_candidates=spec.get("exe_candidates"),
+                exe_dirs=spec.get("exe_dirs"),
+                reg_includes=spec.get("reg_includes"),
+                reg_excludes=spec.get("reg_excludes"),
+            ):
                 return True
-        return Path(spec["config_path"]).exists()
+        if spec.get("cli") and _find_cli(spec["cli"], exclude_substrs=spec.get("cli_excludes") or ()):
+            return True
+        if os.name == "nt" and spec.get("strict_app_detect"):
+            return False
+        for d in spec.get("detect_dirs") or []:
+            if _dir_has_files(d):
+                return True
+        try:
+            return Path(spec["config_path"]).is_file()
+        except OSError:
+            return False
 
     def _is_installed(self, spec):
         kind = spec["kind"]

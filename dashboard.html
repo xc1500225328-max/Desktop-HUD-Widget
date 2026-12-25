@@ -469,7 +469,7 @@ const API = (() => {
   const q = new URLSearchParams(location.search).get("api");
   if (q) return q.replace(/\/+$/, "");
   if (location.protocol === "http:" || location.protocol === "https:") return "";
-  return "http://127.0.0.1:8765";
+  return "http://127.0.0.1:8780";
 })();
 const apiUrl = (p) => API + p;
 async function getJSON(url) {

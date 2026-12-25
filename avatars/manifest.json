@@ -18,9 +18,10 @@
         "review": "任务已完成，请验收！",
         "stuck": "检测到阻塞，正在排查",
         "error": "出现异常，需介入处理",
-        "idle": "主控在线 · 随时派单"
+        "idle": "主控在线 · 随时派单",
+        "thinking": ""
       },
-      "is_primary": true
+      "is_primary": false
     },
     "codex": {
       "id": "codex",

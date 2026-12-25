@@ -187,7 +187,7 @@ const API = (() => {
     if (!q || q.replace(/\/+$/, "") === location.origin) return "";
     return q.replace(/\/+$/, "");
   }
-  return (q || "http://127.0.0.1:8765").replace(/\/+$/, "");
+  return (q || "http://127.0.0.1:8780").replace(/\/+$/, "");
 })();
 
 async function apiGet(p) {
@@ -217,12 +217,15 @@ const BRAND_ICON = {
   deepseek:    { color: "#8b92ff", icon: "deepseek.png" },
   cursor:      { color: "#7cc4fa", icon: "cursor.png" },
   trae:        { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
-  "trae-cn":   { color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  "trae-cn":   { color: "#2dd4bf", icon: "trae.png", tone: "inv-dark" },
+  trae_cn:     { color: "#2dd4bf", icon: "trae.png", tone: "inv-dark" },
   workbuddy:   { color: "#f472b6", icon: "workbuddy.png" },
   codebuddy:   { color: "#60a5fa", icon: "codebuddy.png" },
   doubao:      { color: "#45c7d4", icon: "doubao.png" },
   zcode:       { color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
   qoder:       { color: "#38bdf8", icon: "qoder-dark.png" },
+  "qoder-cn":  { color: "#38bdf8", icon: "qoder-dark.png" },
+  qoder_cn:    { color: "#38bdf8", icon: "qoder-dark.png" },
   kimi:        { color: "#60a5fa", icon: "kimi.png" },
   pi:          { color: "#fb923c", icon: "pi.png", tone: "inv-dark" },
   opencode:    { color: "#34d399", icon: "opencode-dark.png" },
@@ -302,7 +305,7 @@ $("btnRefresh").addEventListener("click", () => loadStatus());
 $("btnSettings").addEventListener("click", () => {
   /* 宿主内优先让宿主开设置窗体；浏览器里直接开页面 */
   if (IN_HOST) postHost({ type: "open_settings" });
-  else window.open((API || "http://127.0.0.1:8765") + "/settings.html", "_blank");
+  else window.open((API || "http://127.0.0.1:8780") + "/settings.html", "_blank");
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && IN_HOST) postHost({ type: "close" });

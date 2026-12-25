@@ -1713,10 +1713,6 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
         <button class="pop-dot" data-th="minimal" style="background:linear-gradient(135deg,#181d24,#444d58)" title="极简悬浮"></button>
       </div>
     </div>
-    <div class="pop-row" id="autoStartRow" style="justify-content:space-between;padding-top:4px;border-top:1px solid var(--line)">
-      <span>开机自启动</span>
-      <button class="tog-btn" id="btnAutoStart" style="height:24px;padding:0 10px">已关闭</button>
-    </div>
     <div class="pop-row" style="justify-content:space-between;padding-top:4px;border-top:1px solid var(--line)">
       <span>声音提醒</span>
       <div class="pop-dots" id="svcModeSeg">
@@ -1731,19 +1727,12 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
       <span id="svcVolVal" style="font-family:var(--mono);width:32px;text-align:right;color:var(--text)">70%</span>
       <button class="tog-btn" id="btnSvcTest" title="按当前设置试听一条语音" style="height:24px;padding:0 8px">试听</button>
     </div>
-    <div class="pop-row" style="padding-top:4px;border-top:1px solid var(--line)">
-      <span>语音语言</span>
-      <div class="pop-dots" id="svcLangAll">
-        <button class="svc-seg" data-all="zh" title="6 个 Agent 全用中文语音">全中</button>
-        <button class="svc-seg" data-all="ja" title="6 个 Agent 全用日语语音">全日</button>
-      </div>
-    </div>
-    <div class="svc-lang-grid" id="svcLangGrid"></div>
     <div class="pop-row" style="margin-top:-4px">
       <span id="svcHint" style="font-size:10.5px;color:var(--faint)">协作中 · 语音包就绪</span>
     </div>
-    <div class="pop-row" style="justify-content:space-between;padding-top:4px;border-top:1px solid var(--line)">
-      <button class="cbtn" id="btnOpenDash" style="height:24px;font-size:11px">↗ 浏览器完整页</button>
+    <div class="pop-row" style="justify-content:space-between;padding-top:4px;border-top:1px solid var(--line);gap:5px">
+      <button class="cbtn" id="btnTuneMore" style="height:24px;font-size:11px" title="中/日语音语言、开机自启与更多设置">⚙ 更多设置</button>
+      <button class="cbtn" id="btnOpenDash" style="height:24px;font-size:11px">↗ 完整页</button>
       <button class="cbtn" id="btnCloseTune" style="height:24px;font-size:11px">关闭</button>
     </div>
   </div>
@@ -1933,7 +1922,7 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
           <span><i style="background:var(--ok)"></i>在线联通</span>
           <span><i style="background:var(--blue)"></i>已接入待命</span>
           <span><i style="background:var(--warn)"></i>正在互通</span>
-          <span><i style="border:1px dashed var(--faint);background:transparent"></i>未接入</span>
+          <span><i style="border:1px dashed var(--faint);background:transparent"></i>已安装未接入</span>
         </div>
         <div class="orbit-hint" id="orbitHint">星轨待机</div>
       </div>
@@ -2048,7 +2037,7 @@ const API = (() => {
     if (!q || q.replace(/\/+$/, "") === location.origin) return "";
     return q.replace(/\/+$/, "");
   }
-  return (q || "http://127.0.0.1:8765").replace(/\/+$/, "");
+  return (q || "http://127.0.0.1:8780").replace(/\/+$/, "");
 })();
 const apiUrl = (p) => API + p;
 async function getJSON(url) {
@@ -2122,7 +2111,7 @@ function defaultLayout(mode) {
   return { order: MOD_IDS.slice(), mods: defaultMods(mode) };
 }
 
-const UI_STATE = { loaded: false, version: 0, revision: 0, layouts: {}, perf: { profile: "balanced", idle_throttle: true } };
+const UI_STATE = { loaded: false, version: 0, revision: 0, layouts: {}, agents: { custom: [], visible: {}, orbit: {} }, perf: { profile: "balanced", idle_throttle: true } };
 let layoutEditMode = false;
 let activeLayoutMode = "portrait";
 // 星轨重绘去抖：只有数据变化才标记，定时器只在 dirty 时才真正重绘
@@ -2249,6 +2238,20 @@ async function loadUiState() {
       UI_STATE.version = st.version || 0;
       UI_STATE.revision = st.revision || 0;
       if (st.perf) UI_STATE.perf = Object.assign(UI_STATE.perf, st.perf);
+      if (st.agents && typeof st.agents === "object") UI_STATE.agents = Object.assign({ custom: [], visible: {}, orbit: {} }, st.agents);
+      if (st.voice && typeof st.voice === "object") {
+        try {
+          if (!localStorage.getItem("dd_voice_migrated_v1") &&
+              Object.keys(st.voice.lang_map || {}).length === 0 &&
+              (localStorage.getItem("dd_voice_lang_map") || localStorage.getItem("dd_voice_mode") || localStorage.getItem("dd_voice_vol"))) {
+            localStorage.setItem("dd_voice_migrated_v1", "1");
+            VoiceAgents.pushCurrentPrefs();
+          } else {
+            localStorage.setItem("dd_voice_migrated_v1", "1");
+            VoiceAgents.applyServerPrefs(st.voice);
+          }
+        } catch (_) { VoiceAgents.applyServerPrefs(st.voice); }
+      }
       UI_STATE.loaded = true;
       // 服务端没有竖屏布局 → 先实测现有尺寸，避免开模块化瞬间跳版
       if (!st.layouts.portrait || !st.layouts.portrait.mods) {
@@ -2940,12 +2943,14 @@ const BRAND = {
   deepseek:    { label: "DSH",    color: "#8b92ff", icon: "deepseek.png" },
   doubao:      { label: "豆包",   color: "#45c7d4", icon: "doubao.png?v=2" },
   cursor:      { label: "Cursor", color: "#7cc4fa", icon: "cursor.png", tone: "inv-light" },
-  trae:        { label: "TRAE",   color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
-  "trae-cn":   { label: "TRAE",   color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
-  trae_cn:     { label: "TRAE",   color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  trae:        { label: "TRAE",    color: "#5eead4", icon: "trae.png", tone: "inv-dark" },
+  "trae-cn":   { label: "TRAE CN", color: "#2dd4bf", icon: "trae.png", tone: "inv-dark" },
+  trae_cn:     { label: "TRAE CN", color: "#2dd4bf", icon: "trae.png", tone: "inv-dark" },
   workbuddy:   { label: "WB",     color: "#f472b6", icon: "workbuddy.png" },
   zcode:       { label: "ZCode",  color: "#a78bfa", icon: "zcode.png", tone: "inv-dark" },
-  qoder:       { label: "Qoder",  color: "#38bdf8", icon: "qoder-dark.png", tone: "inv-light" },
+  qoder:       { label: "Qoder",    color: "#38bdf8", icon: "qoder-dark.png", tone: "inv-light" },
+  "qoder-cn":  { label: "Qoder CN", color: "#38bdf8", icon: "qoder-dark.png", tone: "inv-light" },
+  qoder_cn:    { label: "Qoder CN", color: "#38bdf8", icon: "qoder-dark.png", tone: "inv-light" },
   kimi:        { label: "Kimi",   color: "#60a5fa", icon: "kimi.png", tone: "inv-light" },
   pi:          { label: "Pi",     color: "#fb923c", icon: "pi.png", tone: "inv-dark" },
   opencode:    { label: "OC",     color: "#34d399", icon: "opencode-dark.png", tone: "inv-light" },
@@ -3045,6 +3050,7 @@ async function loadAgentCatalog() {
     orbitDirty = true;
     dropHTMLCache("agList");
     if (lastAgentsSnap) renderAgents(lastAgentsSnap, { observe: false });
+    renderOrbit(true);
   } catch (_) {}
 }
 let CATALOG_SNAP = null;
@@ -3072,6 +3078,8 @@ async function loadAvatarManifest() {
     const d = await getJSON("/avatars/manifest.json");
     if (d && d.characters && typeof d.characters === "object") {
       AVATAR_ROSTER = Object.assign({}, DEFAULT_AVATAR_ROSTER, d.characters);
+      // 防止 manifest 晚于 catalog 返回时冲掉自定义 Agent
+      if (CATALOG_SNAP) applyAgentCatalog(CATALOG_SNAP);
       if (lastAgentsSnap) renderAgents(lastAgentsSnap);
       renderOrbit(true);
     }
@@ -3293,7 +3301,9 @@ function scheduleOrbitExpiry(model) {
 function normClient(cid) {
   if (!cid) return "";
   const s = String(cid).trim().toLowerCase();
-  return s === "trae-cn" ? "trae_cn" : s;
+  if (s === "trae-cn") return "trae_cn";
+  if (s === "qoder-cn") return "qoder_cn";
+  return s;
 }
 
 const ORBIT_STARS = Array.from({ length: 28 }, (_, i) => {
@@ -3473,7 +3483,8 @@ const OUTER_ANGLES_POOL = [-142, -38, 38, 142, 180, 0, -100, 100];
 // 未列出的客户端会按 id 字典序追加到末尾，因此新增客户端不会挤动已有节点。
 const STABLE_SLOT_ORDER = [
   "deepseek", "doubao", "codex", "claude",
-  "codebuddy", "antigravity", "cursor", "trae", "wb",
+  "codebuddy", "antigravity", "cursor", "trae", "trae_cn",
+  "workbuddy", "kimi", "zcode", "qoder", "qoder_cn", "qwen", "pi", "opencode",
 ];
 
 function orbitPoint(cx, cy, rx, ry, deg) {
@@ -3491,10 +3502,20 @@ function quadPoint(p0, cp, p1, t) {
 
 function buildOrbitModel() {
   const now = Date.now() / 1000;
+  const orbitRaw = (UI_STATE.agents && UI_STATE.agents.orbit) || {};
+  const orbitExplicit = {};
+  Object.keys(orbitRaw).forEach((k) => {
+    const nk = normClient(k);
+    if (nk) orbitExplicit[nk] = !!orbitRaw[k];
+  });
+  const isHiddenOnOrbit = (rawId) => {
+    const id = normClient(rawId);
+    return Object.prototype.hasOwnProperty.call(orbitExplicit, id) && orbitExplicit[id] === false;
+  };
   const map = new Map();
   const ensure = (rawId) => {
     const id = normClient(rawId);
-    if (!id || id === "user") return null;
+    if (!id || id === "user" || isHiddenOnOrbit(id)) return null;
     if (!map.has(id)) {
       const b = brandOf(id);
       map.set(id, {
@@ -3519,13 +3540,37 @@ function buildOrbitModel() {
 
   (mcpClientsSnap || []).forEach((c) => {
     const cid = normClient(c.id);
-    if (!cid) return;
-    if (c.installed || c.available) {
+    if (!cid || isHiddenOnOrbit(cid)) return;
+    if (c.installed || c.available || orbitExplicit[cid] === true) {
       const n = ensure(cid);
       if (!n) return;
       n.installed = n.installed || !!c.installed;
       n.available = n.available || !!c.available;
     }
+  });
+
+  // 合并 /api/agents/catalog：按用户在设置中心的「星轨显示」开关决定显隐，
+  // 未显式设置时默认显示所有本机已安装 / 已接 MCP / 自定义 Agent。
+  ((CATALOG_SNAP && CATALOG_SNAP.agents) || []).forEach((a) => {
+    if (!a || !a.id) return;
+    const cid = normClient(a.id);
+    if (!cid || cid === "user" || isHiddenOnOrbit(cid)) return;
+    if (cid === "custom" && orbitExplicit[cid] !== true && !(a.session_count > 0)) return;
+    const explicitOn = orbitExplicit[cid] === true || a.orbit_visible === true;
+    const explicitOff = orbitExplicit[cid] === false || (a.orbit_visible === false && !Object.prototype.hasOwnProperty.call(orbitExplicit, cid));
+    if (explicitOff) return;
+    if (explicitOn || a.available || a.mcp_installed || a.origin === "custom") {
+      const n = ensure(cid);
+      if (!n) return;
+      n.available = n.available || !!a.available;
+      n.installed = n.installed || !!a.mcp_installed;
+      if (a.short && (!BRAND[cid] || !BRAND[cid].label)) n.label = a.short;
+    }
+  });
+
+  // 显式开启但尚未出现在 mcp/catalog 快照里的条目也补上
+  Object.keys(orbitExplicit).forEach((cid) => {
+    if (orbitExplicit[cid] === true) ensure(cid);
   });
 
   (msgSessionsSnap || []).forEach((s) => {
@@ -3649,11 +3694,12 @@ function buildOrbitModel() {
   }
 
   nodes.sort((a, b) => (b.rank - a.rank) || a.id.localeCompare(b.id));
-  const capped = nodes.slice(0, 10);
+  const capped = nodes.slice(0, 24);
 
   const memoryRoutes = Array.from(memoryRouteMap.values()).filter((r) => !activeRouteMap.has(r.key));
   const queuedTotal = (lastMessagesSnap && lastMessagesSnap.queued) || 0;
   const regTotal = (lastMessagesSnap && lastMessagesSnap.registered) || 0;
+  const pcInstalledCount = capped.filter((n) => n.available || n.installed).length;
   const linkedCount = capped.filter((n) => n.tier !== "observed").length;
   const onlineCount = Math.max(regTotal, capped.filter((n) => n.tier === "online" || n.tier === "exchanging").length);
   const liveActiveRoutes = activeRoutes.filter((r) => !r.spotlight || r.queued || (now - r.ts) <= LIVE_MSG_WINDOW_SEC);
@@ -3666,6 +3712,7 @@ function buildOrbitModel() {
     hoveredMsg,
     queuedTotal,
     freshQueuedCount,
+    pcInstalledCount,
     linkedCount,
     onlineCount,
     isLiveExchanging,
@@ -3720,7 +3767,7 @@ function renderOrbit(force = false) {
     pillTxt.textContent = "待接入 MCP";
     pill.title = "";
   }
-  const onlineParts = [`${model.linkedCount} 已接入`];
+  const onlineParts = [`本机 ${model.pcInstalledCount || model.nodes.length} 个`, `${model.linkedCount} 已接入`];
   if (model.onlineCount > 0) onlineParts.push(`${model.onlineCount} 在线`);
   if (model.queuedTotal > 0) onlineParts.push(`${model.queuedTotal} 待领`);
   $("mcpOnlineTxt").textContent = onlineParts.join(" · ");
@@ -3758,7 +3805,7 @@ function renderOrbit(force = false) {
   const linkedAll = model.nodes.filter((n) => n.tier !== "observed").sort(bySlot);
   const observedAll = model.nodes.filter((n) => n.tier === "observed").sort(bySlot);
   const innerNodes = linkedAll.slice(0, 6);
-  const outerNodes = linkedAll.slice(6).concat(observedAll).slice(0, OUTER_ANGLES_POOL.length);
+  const outerNodes = linkedAll.slice(6).concat(observedAll);
 
   const posMap = new Map();
   posMap.set("user", { x: cx, y: cy, color: "#5cb8ff", label: "中枢" });
@@ -3790,7 +3837,10 @@ function renderOrbit(force = false) {
   });
 
   outerNodes.forEach((n, idx) => {
-    const p = orbitPoint(cx, cy, rx2, ry2, OUTER_ANGLES_POOL[idx]);
+    const deg = outerNodes.length <= OUTER_ANGLES_POOL.length
+      ? OUTER_ANGLES_POOL[idx]
+      : (-150 + (360 / outerNodes.length) * idx);
+    const p = orbitPoint(cx, cy, rx2, ry2, deg);
     n.x = p.x; n.y = p.y; n.ring = 2;
     posMap.set(n.id, clampNode(n));
   });
@@ -4114,7 +4164,7 @@ function renderOrbit(force = false) {
     if (n.working > 0) return "运行";
     if (n.tier === "online") return "在线";
     if (n.tier === "linked") return "已接入";
-    return "未接入";
+    return "未接 MCP";
   };
 
   setHTML("orbitNodes", placedNodes.map((n) => {
@@ -4130,7 +4180,7 @@ function renderOrbit(force = false) {
     const avInfo = avatarInfoOf(n.id);
     const tipParts = [
       n.label,
-      n.installed ? "MCP 已接入" : "未接入 MCP（点击去配置）",
+      n.installed ? "MCP 已接入" : (n.available ? "本机已安装 · 未接入 MCP（点击去配置）" : "未接入 MCP（点击去配置）"),
       avInfo && avInfo.cli_dispatch ? "点击快捷 CLI 派单" : "",
       n.activeSessions > 0 ? `${n.activeSessions} 个活跃会话` : "暂无活跃会话",
       n.unread > 0 ? `${n.unread} 条待领消息` : "",
@@ -4397,7 +4447,8 @@ const VoiceAgents = (() => {
   let mode = MODES.includes(localStorage.getItem(LS_MODE)) ? localStorage.getItem(LS_MODE) : "coop";
   let volume = (() => {
     const v = parseFloat(localStorage.getItem(LS_VOL));
-    return isNaN(v) ? 0.7 : Math.max(0, Math.min(1, v));
+    if (isNaN(v)) return 0.7;
+    return Math.max(0, Math.min(1, v > 1.01 ? v / 100 : v));
   })();
   // 每 Agent 语言表；缺省继承旧版单值偏好，再缺省为中文
   let langMap = (() => {
@@ -4437,7 +4488,9 @@ const VoiceAgents = (() => {
   function norm(client) {
     const s = String(client || "").trim().toLowerCase();
     if (!s) return "";
-    return s === "trae-cn" ? "trae_cn" : s;
+    if (s === "trae-cn") return "trae_cn";
+    if (s === "qoder-cn") return "qoder_cn";
+    return s;
   }
   function isCoopClient(client) {
     return COOP_CLIENTS.includes(norm(client));
@@ -4840,20 +4893,57 @@ const VoiceAgents = (() => {
     updateHint();
   }
 
+  let pushVolTimer = 0;
+  function pushServerPrefs(partial) {
+    try {
+      postJSON("/api/ui/state", { voice: partial }).catch(() => {});
+    } catch (_) {}
+  }
+  function pushCurrentPrefs() {
+    pushServerPrefs({ mode, volume, lang_map: Object.assign({}, langMap) });
+  }
+  function applyServerPrefs(v) {
+    if (!v || typeof v !== "object") return;
+    if (MODES.includes(v.mode)) {
+      mode = v.mode;
+      try { localStorage.setItem(LS_MODE, mode); } catch (_) {}
+    }
+    if (typeof v.volume === "number" && isFinite(v.volume)) {
+      volume = Math.max(0, Math.min(1, v.volume > 1.01 ? v.volume / 100 : v.volume));
+      try { localStorage.setItem(LS_VOL, String(volume)); } catch (_) {}
+    }
+    if (v.lang_map && typeof v.lang_map === "object") {
+      Object.keys(v.lang_map).forEach((k) => {
+        const c = norm(k);
+        const lg = String(v.lang_map[k] || "").toLowerCase();
+        if (c && LANGS.includes(lg)) {
+          if (!COOP_CLIENTS.includes(c)) COOP_CLIENTS.push(c);
+          langMap[c] = lg;
+        }
+      });
+      saveLangMap();
+    }
+    syncUI();
+  }
+
   function setMode(next) {
     if (!MODES.includes(next)) return;
     mode = next;
     localStorage.setItem(LS_MODE, next);
+    pushServerPrefs({ mode: next });
     syncUI();
     if (next !== "off") { try { unlock(); } catch (_) {} }
   }
-  function setVolume(v) {
+  function setVolume(v, commit) {
     let n = parseFloat(v);
     if (isNaN(n)) return;
     if (n > 1.01) n /= 100;
-    volume = Math.max(0, Math.min(1, n));
+    volume = Math.round(Math.max(0, Math.min(1, n)) * 100) / 100;
     localStorage.setItem(LS_VOL, String(volume));
     syncUI();
+    clearTimeout(pushVolTimer);
+    if (commit) pushServerPrefs({ volume });
+    else pushVolTimer = setTimeout(() => pushServerPrefs({ volume }), 250);
   }
 
   /* ---- 试听：绕过协作态限制，直接播一条 ---- */
@@ -4926,7 +5016,7 @@ const VoiceAgents = (() => {
 
   return {
     observe, observeMessages, loadCatalog, syncUI, setMode, setVolume, test, unlock,
-    setLang, setAllLangs, langOf, registerClients,
+    setLang, setAllLangs, langOf, registerClients, applyServerPrefs, pushCurrentPrefs,
     get mode() { return mode; },
     get coop() { return coop; },
     get langMap() { return Object.assign({}, langMap); },
@@ -5088,10 +5178,12 @@ function bindEvents() {
       window.__setLayoutMode(targetLayout, true);
     }
   });
-  const openMcp = () => {
-    if (IN_HOST) postHost({ type: "open_mcp" });
-    else window.open(apiUrl("/mcp.html"), "_blank");
+  const openSettings = (sec) => {
+    const targetSec = sec || "";
+    if (IN_HOST) postHost(targetSec ? { type: "open_settings", sec: targetSec } : { type: "open_settings" });
+    else window.open(apiUrl("/settings.html" + (targetSec ? ("?sec=" + encodeURIComponent(targetSec)) : "")), "_blank");
   };
+  const openMcp = () => openSettings("messaging");
   $("btnMcp").addEventListener("click", openMcp);
   $("btnMcpInline").addEventListener("click", openMcp);
   let ackingAll = false;
@@ -5110,9 +5202,11 @@ function bindEvents() {
   });
 
   // 设置中心 + 模块布局编辑
-  $("btnSettings").addEventListener("click", () => {
-    if (IN_HOST) postHost({ type: "open_settings" });
-    else window.open(apiUrl("/settings.html"), "_blank");
+  $("btnSettings").addEventListener("click", () => openSettings(""));
+  if ($("btnTuneMore")) $("btnTuneMore").addEventListener("click", () => {
+    $("tunePop").classList.remove("open");
+    $("btnTune").classList.remove("on");
+    openSettings("voice");
   });
   $("btnLayoutEdit").addEventListener("click", () => {
     if (layoutEditMode) exitLayoutEdit();
@@ -5298,13 +5392,13 @@ function bindEvents() {
     const b = ev.target.closest("[data-svc]");
     if (b) VoiceAgents.setMode(b.dataset.svc);
   });
-  $("svcVol").addEventListener("input", (ev) => VoiceAgents.setVolume(ev.target.value));
-  $("svcVol").addEventListener("change", (ev) => VoiceAgents.setVolume(ev.target.value));
-  $("svcLangGrid").addEventListener("click", (ev) => {
+  $("svcVol").addEventListener("input", (ev) => VoiceAgents.setVolume(ev.target.value, false));
+  $("svcVol").addEventListener("change", (ev) => VoiceAgents.setVolume(ev.target.value, true));
+  if ($("svcLangGrid")) $("svcLangGrid").addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-client][data-lang]");
     if (b) VoiceAgents.setLang(b.dataset.client, b.dataset.lang);
   });
-  $("svcLangAll").addEventListener("click", (ev) => {
+  if ($("svcLangAll")) $("svcLangAll").addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-all]");
     if (b) VoiceAgents.setAllLangs(b.dataset.all);
   });
@@ -5518,6 +5612,7 @@ async function connectLive() {
   refreshNotes();
   refreshMcpStatus();
   refreshMsgSessions();
+  loadAgentCatalog();
 
   try { es = new EventSource(apiUrl("/api/stream")); }
   catch (_) { setLive("重试中", "warn"); scheduleReconnect(2500); return; }
@@ -5538,8 +5633,11 @@ async function connectLive() {
         UI_STATE.version = st.version || 0;
         UI_STATE.revision = st.revision || 0;
         if (st.perf) { UI_STATE.perf = Object.assign(UI_STATE.perf, st.perf); applyPerfProfile(UI_STATE.perf.profile); }
+        if (st.agents && typeof st.agents === "object") UI_STATE.agents = Object.assign({ custom: [], visible: {}, orbit: {} }, st.agents);
+        if (st.voice && typeof st.voice === "object") { VoiceAgents.applyServerPrefs(st.voice); }
         applyLayout();
         if (layoutEditMode) { buildModTools(); renderHiddenChips(); }
+        if (kind === "agents") renderOrbit(true);
       }
     } catch (_) {}
     if (kind === "avatars" || kind === "agents") {

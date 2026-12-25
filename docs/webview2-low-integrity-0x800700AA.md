@@ -115,4 +115,4 @@ Get-ChildItem "E:\AI\桌面仪表\.build\venv\Scripts" -Filter *.exe -File | For
 
 1. **查标签**：`icacls "E:\AI\桌面仪表\widget-host.exe"`，确认是否出现 `Low Mandatory Level`。
 2. **重置为 Medium**：在普通终端运行第四节的 `icacls ... /setintegritylevel Medium` 命令（如果是在沙箱中刚打包完，重点重置 `widget-host.exe` 和 `dist\DesktopHUD-Portable.exe`）。
-3. **验证日志**：启动 `widget-host.exe`，确认 `widget-host.log` 最新行出现 `WebView2 导航：http://127.0.0.1:8765/...` 且不再出现 `hr=0x800700AA`。
+3. **验证日志**：启动 `widget-host.exe`，确认 `widget-host.log` 最新行出现 `WebView2 导航：http://127.0.0.1:8780/...` 且不再出现 `hr=0x800700AA`。

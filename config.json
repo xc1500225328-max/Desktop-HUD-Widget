@@ -1,6 +1,6 @@
 {
   "host": "127.0.0.1",
-  "port": 8765,
+  "port": 8780,
   "open_browser": true,
   "hw_interval": 1.0,
   "agent_interval": 3.0,

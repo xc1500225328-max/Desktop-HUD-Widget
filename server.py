@@ -61,7 +61,7 @@ except ImportError:
     raise SystemExit(1)
 
 from agent_bus import AgentBus, DEFAULT_MESSAGING_CONFIG, build_adapter_registry
-from mcp_manager import McpManager
+from mcp_manager import McpManager, detect_extra_client_available
 
 def _resolve_base_dir():
     """定位「程序目录」（存放 config.json / *.html / sounds / sensors 的那一层）。
@@ -197,7 +197,7 @@ _install_excepthook()
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
-    "port": 8765,
+    "port": 8780,
     "open_browser": True,
     "hw_interval": 1.0,
     "agent_interval": 3.0,
@@ -521,6 +521,8 @@ _UI_DEFAULT_MODS = {
 }
 
 UI_PERF_PROFILES = ("high", "balanced", "eco")
+UI_VOICE_MODES = ("off", "coop", "always")
+UI_VOICE_LANGS = ("zh", "ja")
 
 
 def ui_default_layout():
@@ -530,12 +532,21 @@ def ui_default_layout():
     }
 
 
+def ui_default_voice():
+    return {
+        "mode": "coop",
+        "volume": 0.7,
+        "lang_map": {},
+    }
+
+
 def ui_default_state():
     return {
         "version": 1,
         "layouts": {mode: ui_default_layout() for mode in UI_MODES},
-        "agents": {"custom": [], "visible": {}},
+        "agents": {"custom": [], "visible": {}, "orbit": {}},
         "perf": {"profile": "balanced", "idle_throttle": True},
+        "voice": ui_default_voice(),
     }
 
 
@@ -588,6 +599,61 @@ def _ui_norm_perf(raw, fallback=None):
         if "idle_throttle" in raw:
             out["idle_throttle"] = bool(raw.get("idle_throttle"))
     return out
+
+
+def _ui_norm_voice_volume(val, fallback=0.7):
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return fallback
+    if v != v:  # NaN
+        return fallback
+    if v > 1.01:
+        v = v / 100.0
+    if v < 0.0:
+        v = 0.0
+    if v > 1.0:
+        v = 1.0
+    return round(v, 2)
+
+
+def _ui_norm_voice_lang_map(raw, limit=200):
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        aid_raw = str(k or "").strip()
+        if not aid_raw or not CLIENT_ID_RE.match(aid_raw):
+            continue
+        aid = aid_raw.lower()
+        lg = str(v or "").strip().lower()
+        if lg in UI_VOICE_LANGS:
+            out[aid] = lg
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _ui_norm_voice(raw, fallback=None):
+    base = fallback if isinstance(fallback, dict) else ui_default_voice()
+    mode = str(base.get("mode") or "coop").strip().lower()
+    if mode not in UI_VOICE_MODES:
+        mode = "coop"
+    vol = _ui_norm_voice_volume(base.get("volume", 0.7), 0.7)
+    lang_map = _ui_norm_voice_lang_map(base.get("lang_map"))
+    if isinstance(raw, dict):
+        m = str(raw.get("mode") or "").strip().lower()
+        if m in UI_VOICE_MODES:
+            mode = m
+        if "volume" in raw:
+            vol = _ui_norm_voice_volume(raw.get("volume"), vol)
+        if "lang_map" in raw and isinstance(raw.get("lang_map"), dict):
+            incoming = _ui_norm_voice_lang_map(raw.get("lang_map"))
+            if raw.get("lang_map_replace"):
+                lang_map = incoming
+            else:
+                lang_map.update(incoming)
+    return {"mode": mode, "volume": vol, "lang_map": lang_map}
 
 
 def _ui_norm_custom_agents(raw, limit=50):
@@ -688,8 +754,10 @@ def load_ui_state():
     raw_agents = raw.get("agents") if isinstance(raw.get("agents"), dict) else {}
     out["agents"]["custom"] = _ui_norm_custom_agents(raw_agents.get("custom"))
     out["agents"]["visible"] = _ui_norm_visible(raw_agents.get("visible"))
+    out["agents"]["orbit"] = _ui_norm_visible(raw_agents.get("orbit"))
 
     out["perf"] = _ui_norm_perf(raw.get("perf"))
+    out["voice"] = _ui_norm_voice(raw.get("voice"))
     return out
 
 
@@ -730,6 +798,11 @@ class UIStateStore:
         """「在看板中显示」开关表；未登记的 Agent 由调用方按默认规则判断。"""
         with self.lock:
             return dict((self.data.get("agents") or {}).get("visible") or {})
+
+    def orbit_agents(self):
+        """「在星轨中显示」开关表；未登记的 Agent 由调用方按默认规则判断。"""
+        with self.lock:
+            return dict((self.data.get("agents") or {}).get("orbit") or {})
 
     def idle_throttle_enabled(self):
         with self.lock:
@@ -781,7 +854,7 @@ class UIStateStore:
             agents = payload.get("agents")
             if agents is not None:
                 if not isinstance(agents, dict):
-                    return None, "agents 只接受 { custom: [...] } 或 { visible: {...} }"
+                    return None, "agents 只接受 { custom / visible / orbit }"
                 if "custom" in agents:
                     self.data["agents"]["custom"] = _ui_norm_custom_agents(agents.get("custom"))
                     changed_kind = "agents"
@@ -790,13 +863,26 @@ class UIStateStore:
                     cur_vis.update(_ui_norm_visible(agents.get("visible")))
                     self.data["agents"]["visible"] = cur_vis
                     changed_kind = changed_kind or "agents"
+                if "orbit" in agents:
+                    cur_orb = dict((self.data.get("agents") or {}).get("orbit") or {})
+                    cur_orb.update(_ui_norm_visible(agents.get("orbit")))
+                    self.data["agents"]["orbit"] = cur_orb
+                    changed_kind = changed_kind or "agents"
+
+            voice = payload.get("voice")
+            if voice is not None:
+                if not isinstance(voice, dict):
+                    return None, "voice 必须是对象"
+                cur_voice = self.data.get("voice") or ui_default_voice()
+                self.data["voice"] = _ui_norm_voice(voice, cur_voice)
+                changed_kind = changed_kind or "voice"
 
             ver = _clamp(payload.get("version"), 1, 9999, want_int=True)
             if ver:
                 self.data["version"] = ver
 
             if changed_kind is None:
-                return None, "没有可更新的字段（layout / perf / agents）"
+                return None, "没有可更新的字段（layout / perf / agents / voice）"
             rev = self._commit(changed_kind)
             if rev is None:
                 return None, "ui_state.json 写入失败"
@@ -4946,9 +5032,11 @@ _AGENT_BRAND_HINTS = {
     "custom":      ("脚本",       "#f2a644", ""),
     "cursor":      ("Cursor",    "#7cc4fa", "cursor.png"),
     "trae":        ("TRAE",      "#5eead4", "trae.png"),
+    "trae_cn":     ("TRAE CN",   "#2dd4bf", "trae.png"),
     "workbuddy":   ("WB",        "#f472b6", "workbuddy.png"),
     "zcode":       ("ZCode",     "#a78bfa", "zcode.png"),
     "qoder":       ("Qoder",     "#38bdf8", "qoder-dark.png"),
+    "qoder_cn":    ("Qoder CN",  "#38bdf8", "qoder-dark.png"),
     "kimi":        ("Kimi",      "#60a5fa", "kimi.png"),
     "pi":          ("Pi",        "#fb923c", "pi.png"),
     "opencode":    ("OC",        "#34d399", "opencode-dark.png"),
@@ -4985,21 +5073,33 @@ def _agent_sound_ready(aid):
 
 
 def _agent_available_builtin(aid, spec):
-    """内置项可用性判定：CLIENT_SPECS 的 detect_dirs 或 mcp_manager._is_available()。
+    """内置项可用性判定：复用 McpManager._is_available() 并补全扩展客户端探测。
 
-    这里复用 McpManager 的既有实现（不改编它的签名），但把它包在 try 里：
     单个客户端的探测异常只让该项 available=false，绝不整体 500。
     """
+    if aid == "custom":
+        return False
+    try:
+        mgr = Handler.mcp_mgr
+        if mgr is not None:
+            mspec = mgr._find_spec(aid)
+            if mspec is not None:
+                return bool(mgr._is_available(mspec))
+        return bool(detect_extra_client_available(aid))
+    except Exception:
+        return False
+
+
+def _agent_mcp_installed(aid):
+    """检查指定客户端是否已接入 desktop-dashboard MCP。"""
     try:
         mgr = Handler.mcp_mgr
         if mgr is None:
             return False
         mspec = mgr._find_spec(aid)
         if mspec is None:
-            # 该 id 在 CLIENT_SPECS 里有、但 mcp_manager 没有对应规格（如 droid/goose），
-            # 只能退回 spec 自带的 env_hints 判断，避免误报不可用。
-            return bool(spec.get("discover"))
-        return bool(mgr._is_available(mspec))
+            return False
+        return bool(mgr._is_installed(mspec))
     except Exception:
         return False
 
@@ -5071,6 +5171,12 @@ def build_agent_catalog():
     except Exception:
         visible_map = {}
 
+    orbit_map = {}
+    try:
+        orbit_map = store.orbit_agents() if store is not None else {}
+    except Exception:
+        orbit_map = {}
+
     out = []
     seen = set()
     for aid, spec in _SPECS.items():
@@ -5083,6 +5189,7 @@ def build_agent_catalog():
             )
             ch = chars.get(aid) if isinstance(chars.get(aid), dict) else {}
             _avail = _agent_available_builtin(aid, spec)
+            _mcp_inst = _agent_mcp_installed(aid)
             _cnt = counts.get(aid, 0)
             out.append({
                 "id": aid,
@@ -5093,9 +5200,14 @@ def build_agent_catalog():
                 "tier": str(spec.get("tier") or "reserved"),
                 "origin": "builtin",
                 "available": _avail,
+                "mcp_installed": _mcp_inst,
                 "session_count": _cnt,
                 # 看板显示开关：显式设置优先，否则按「装了 / 有会话」默认显示
                 "visible": bool(visible_map[aid]) if aid in visible_map else bool(_avail or _cnt),
+                # 星轨显示开关：显式设置优先，否则默认显示已安装/已接 MCP/有会话（排除闲置 custom）
+                "orbit_visible": bool(orbit_map[aid]) if aid in orbit_map else (
+                    bool(_cnt) if aid == "custom" else bool(_avail or _mcp_inst or _cnt)
+                ),
                 "avatar": str(ch.get("avatar") or ""),
                 "voice_ready": _agent_sound_ready(aid),
                 "cli_dispatch": bool(ch.get("cli_dispatch", False)),
@@ -5106,8 +5218,9 @@ def build_agent_catalog():
             out.append({
                 "id": aid, "label": aid, "short": aid[:8], "color": "#909cab",
                 "icon": "", "tier": "reserved", "origin": "builtin",
-                "available": False, "session_count": 0,
+                "available": False, "mcp_installed": False, "session_count": 0,
                 "visible": bool(visible_map.get(aid, False)),
+                "orbit_visible": bool(orbit_map.get(aid, False)),
                 "avatar": "",
                 "voice_ready": False, "cli_dispatch": False, "discover": None,
             })
@@ -5131,9 +5244,11 @@ def build_agent_catalog():
                 "tier": "custom",
                 "origin": "custom",
                 "available": _avail2,
+                "mcp_installed": False,
                 "session_count": _cnt2,
                 # 自定义 Agent 默认显示（用户主动加的，就是要看）
                 "visible": bool(visible_map[aid]) if aid in visible_map else True,
+                "orbit_visible": bool(orbit_map[aid]) if aid in orbit_map else True,
                 "avatar": str(ch.get("avatar") or adef.get("avatar") or ""),
                 "voice_ready": _agent_sound_ready(aid),
                 "cli_dispatch": bool(adef.get("cli_dispatch", False)),
@@ -5148,8 +5263,9 @@ def build_agent_catalog():
             out.append({
                 "id": aid, "label": aid, "short": aid[:6], "color": "#7cc4fa",
                 "icon": "", "tier": "custom", "origin": "custom",
-                "available": False, "session_count": 0,
+                "available": False, "mcp_installed": False, "session_count": 0,
                 "visible": bool(visible_map.get(aid, True)),
+                "orbit_visible": bool(orbit_map.get(aid, True)),
                 "avatar": "",
                 "voice_ready": False, "cli_dispatch": False,
                 "discover": adef.get("discover") or {},
@@ -5163,11 +5279,12 @@ def build_agent_catalog():
 
 
 def scan_agent_candidates():
-    """扫本机已有客户端目录，返回尚未在目录里的候选（契约 §4 POST /api/agents/scan）。
+    """扫本机尚未在 CLIENT_SPECS 与 custom_agents 中的常见第三方 AI 工具。
 
-    只做 Path.exists() 级别的 stat，不读任何文件内容，保证单次 < 300ms。
+    只做路径 stat / which / 扩展目录枚举，不读大文件，避免重复扫已内置的客户端。
     """
     from agent_bus import CLIENT_SPECS as _SPECS
+    from mcp_manager import _dir_has_files, _find_cli, _has_vscode_extension
 
     known = set(_SPECS)
     try:
@@ -5177,40 +5294,103 @@ def scan_agent_candidates():
     except Exception:
         pass
 
-    candidates = []
-    try:
-        specs = Handler.mcp_mgr._specs()
-    except Exception as exc:
-        log("Agent 候选扫描失败（mcp_manager._specs）：%s" % exc, "WARN")
-        return {"ok": True, "candidates": []}
+    home = Path.home()
+    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    localappdata = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+    home_str = str(home)
 
-    for spec in specs:
+    def _pretty(p):
+        s = str(p)
+        return ("~" + s[len(home_str):]) if s.lower().startswith(home_str.lower()) else s
+
+    third_party = [
+        {
+            "id": "windsurf",
+            "label": "Windsurf",
+            "dirs": [home / ".codeium" / "windsurf"],
+            "files": [localappdata / "Programs" / "Windsurf" / "Windsurf.exe"],
+            "cli": "windsurf",
+        },
+        {
+            "id": "aider",
+            "label": "Aider",
+            "dirs": [],
+            "files": [home / ".aider.conf.yml"],
+            "cli": "aider",
+        },
+        {
+            "id": "continue",
+            "label": "Continue",
+            "dirs": [home / ".continue"],
+            "files": [],
+            "ext": "continue.continue",
+        },
+        {
+            "id": "roo_code",
+            "label": "Roo Code",
+            "dirs": [],
+            "files": [],
+            "ext": "rooveterinaryinc.roo-cline",
+        },
+        {
+            "id": "zed",
+            "label": "Zed",
+            "dirs": [appdata / "Zed"],
+            "files": [],
+            "cli": "zed",
+        },
+        {
+            "id": "augment",
+            "label": "Augment",
+            "dirs": [home / ".augment"],
+            "files": [],
+            "ext": "augment.vscode-augment",
+        },
+    ]
+
+    candidates = []
+    for item in third_party:
+        cid = item["id"]
+        if cid in known:
+            continue
+        hits = []
+        reasons = []
         try:
-            cid = str(spec.get("id") or "").strip()
-            if not cid or cid in known:
-                continue
-            hits = []
-            for d in spec.get("detect_dirs") or []:
-                try:
-                    if Path(d).exists():
-                        hits.append(str(d))
-                except OSError:
-                    continue
-            if not hits:
-                continue
-            # detect_dirs 是原始路径；展示时把用户主目录换回 ~ 更友好
-            shown = []
-            home = str(Path.home())
-            for h in hits:
-                shown.append("~" + h[len(home):] if h.lower().startswith(home.lower()) else h)
+            for d in item.get("dirs") or []:
+                if _dir_has_files(d):
+                    ps = _pretty(d)
+                    hits.append(ps)
+                    if not reasons:
+                        reasons.append("发现目录 %s" % ps)
+            for f in item.get("files") or []:
+                if Path(f).is_file():
+                    ps = _pretty(f)
+                    hits.append(ps)
+                    if not reasons:
+                        reasons.append("发现程序/配置 %s" % ps)
+            cli = item.get("cli")
+            if cli:
+                found = _find_cli(cli)
+                if found:
+                    ps = _pretty(found)
+                    hits.append(ps)
+                    if not reasons:
+                        reasons.append("发现 CLI %s" % cli)
+            ext = item.get("ext")
+            if ext and _has_vscode_extension(ext):
+                ext_dir = _pretty(home / ".vscode" / "extensions")
+                hits.append(ext_dir)
+                if not reasons:
+                    reasons.append("发现编辑器扩展 %s" % ext)
+        except OSError:
+            continue
+        if hits:
             candidates.append({
                 "id": cid,
-                "label": str(spec.get("name") or cid),
-                "reason": "发现目录 %s" % shown[0],
-                "paths": shown,
+                "label": item["label"],
+                "reason": reasons[0] if reasons else ("发现 " + hits[0]),
+                "paths": hits[:8],
             })
-        except Exception:
-            continue
     return {"ok": True, "candidates": candidates}
 
 
@@ -6492,6 +6672,7 @@ def main():
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--host", default=None)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--no-pidfile", action="store_true", help="调试/临时实例不写入或删除 server.pid / server.port")
     args = ap.parse_args()
 
     log(f"启动 server.py pid={os.getpid()} argv={sys.argv[1:]}")
@@ -6572,8 +6753,9 @@ def main():
         hw.close()
         return 1
 
-    _write_pid(port)
-    atexit.register(_remove_pid)
+    if not args.no_pidfile:
+        _write_pid(port)
+        atexit.register(_remove_pid)
     Handler.boot_port = port   # /api/settings 的 runtime.port 用实际监听端口（可能回退过）
 
     url = f"http://{cfg['host']}:{port}/"
@@ -6593,7 +6775,8 @@ def main():
         stop_evt.set()
         portrait.close()
         hw.close()
-        _remove_pid()
+        if not args.no_pidfile:
+            _remove_pid()
         log(f"进程退出 pid={os.getpid()}")
     return 0
 

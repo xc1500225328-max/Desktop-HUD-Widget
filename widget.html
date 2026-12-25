@@ -448,6 +448,7 @@ html.page-hidden *{
         <button class="ibtn" id="btnTune" title="调节透明度 / 尺寸 / 主题">◐</button>
         <button class="ibtn" id="btnPill" title="切换迷你胶囊形态">▬</button>
         <button class="ibtn" id="btnMcp" title="一键管理 Agent MCP">⚡</button>
+        <button class="ibtn" id="btnSettings" title="打开设置中心">⚙</button>
         <button class="ibtn" id="btnDash" title="打开全屏仪表盘">↗</button>
         <button class="ibtn" id="btnLock" title="锁定位置（点击穿透）">🔓</button>
       </div>
@@ -1118,12 +1119,16 @@ function bindHostInteractions() {
   $("btnLock").addEventListener("click", () => postHost({ type: "toggle_lock" }));
   $("btnDash").addEventListener("click", () => openExternal(apiUrl("/")));
   $("btnMcp").addEventListener("click", () => {
-    if (IN_HOST) postHost({ type: "open_mcp" });
-    else openExternal(apiUrl("/mcp.html"));
+    if (IN_HOST) postHost({ type: "open_settings", sec: "messaging" });
+    else openExternal(apiUrl("/settings.html?sec=messaging"));
+  });
+  if ($("btnSettings")) $("btnSettings").addEventListener("click", () => {
+    if (IN_HOST) postHost({ type: "open_settings" });
+    else openExternal(apiUrl("/settings.html"));
   });
   $("footLeft").addEventListener("click", () => {
-    if (IN_HOST) postHost({ type: "open_mcp" });
-    else openExternal(apiUrl("/mcp.html"));
+    if (IN_HOST) postHost({ type: "open_settings", sec: "messaging" });
+    else openExternal(apiUrl("/settings.html?sec=messaging"));
   });
   $("msgBar").addEventListener("click", () => openExternal(apiUrl("/")));
 
@@ -1161,7 +1166,7 @@ function bindHostInteractions() {
 }
 
 function openExternal(url) {
-  const full = url.startsWith("http") ? url : (API || "http://127.0.0.1:8765") + url;
+  const full = url.startsWith("http") ? url : (API || "http://127.0.0.1:8780") + url;
   if (IN_HOST) postHost({ type: "open_url", url: full });
   else window.open(full, "_blank");
 }
@@ -1173,7 +1178,7 @@ const API = (() => {
     if (!q || q.replace(/\/+$/, "") === location.origin) return "";
     return q.replace(/\/+$/, "");
   }
-  return (q || "http://127.0.0.1:8765").replace(/\/+$/, "");
+  return (q || "http://127.0.0.1:8780").replace(/\/+$/, "");
 })();
 const apiUrl = (p) => API + p;
 async function getJSON(url) {

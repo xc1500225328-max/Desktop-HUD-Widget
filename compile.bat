@@ -13,12 +13,12 @@ echo Compiling widget-host.exe...
 "!CSC!" /nologo /optimize+ /target:winexe /platform:x64 /win32icon:icons\app.ico /win32manifest:widget-host.manifest /out:widget-host.exe /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Management.dll widget-host.cs
 
 if errorlevel 1 (
-  echo Build failed.
+  echo Build failed. If widget-host.exe is running, close it first.
   pause
   exit /b 1
 )
 
-rem 防止工作区继承了 Low Mandatory Level 导致编译产物以低完整性运行而无法写入 %LOCALAPPDATA%
+rem Prevent Low Mandatory Level inheritance on build output
 icacls widget-host.exe /setintegritylevel Medium >nul 2>nul
 
 echo Build succeeded!
