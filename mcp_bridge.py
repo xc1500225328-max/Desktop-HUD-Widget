@@ -321,7 +321,7 @@ TOOLS = [
     {
         "name": "dispatch_task",
         "description": (
-            "通过本机 CLI 自动唤醒并派发任务给 Codex / Claude Code / CodeBuddy / DeepSeek Harness（DSH）/ 豆包 CLI，"
+            "通过本机 CLI 自动唤醒并派发任务给 Antigravity（agy）/ Codex / Claude Code / CodeBuddy / DeepSeek Harness（DSH）/ 豆包 CLI，"
             "自动透传会话 ID、记录星轨与实时消息流（豆包 CLI 默认走 ACP 模式自动注入 desktop-dashboard MCP 实现全双工互通），"
             "并在执行完毕后回传结果。支持 wait_sec（0~60 秒）同步等待结果，超时未完成则转为异步回信到收件箱。"
         ),
@@ -330,8 +330,8 @@ TOOLS = [
             "properties": {
                 "client": {
                     "type": "string",
-                    "enum": ["codex", "claude", "codebuddy", "deepseek", "doubao"],
-                    "description": "目标 CLI 客户端：codex / claude / codebuddy / deepseek / doubao。",
+                    "enum": ["antigravity", "codex", "claude", "codebuddy", "deepseek", "doubao"],
+                    "description": "目标 CLI 客户端：antigravity / codex / claude / codebuddy / deepseek / doubao。",
                 },
                 "text": {
                     "type": "string",
@@ -348,7 +348,7 @@ TOOLS = [
                 "effort": {
                     "type": "string",
                     "enum": ["low", "medium", "high"],
-                    "description": "可选：Codex / 豆包 推理档位，Codex 默认 low，豆包默认 medium。",
+                    "description": "可选：Antigravity / Codex / 豆包 推理档位，Antigravity 与 Codex 默认 low，豆包默认 medium。",
                 },
                 "wait_sec": {
                     "type": "number",
