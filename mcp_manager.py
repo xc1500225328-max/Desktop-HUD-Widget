@@ -989,16 +989,88 @@ class McpManager:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _configured_command(self, spec):
+        """只读提取客户端当前挂载 desktop-dashboard 时配置的启动命令，用于诊断 pythonw.exe 误配。"""
+        kind = spec["kind"]
+        cfg = Path(spec["config_path"])
+        if kind in ("mcp_json", "claude_cli_or_json", "codebuddy_cli_or_json"):
+            cands = (
+                [cfg, _home() / ".codebuddy" / ".mcp.json", _home() / ".codebuddy" / "mcp.json", _home() / ".codebuddy.json"]
+                if kind == "codebuddy_cli_or_json"
+                else [cfg]
+            )
+            for cand in cands:
+                try:
+                    data = _read_json(cand)
+                    root = data.get(spec.get("root_key", "mcpServers"))
+                    if isinstance(root, dict) and isinstance(root.get(SERVER_NAME), dict):
+                        cmd = root[SERVER_NAME].get("command")
+                        if isinstance(cmd, list) and cmd:
+                            return str(cmd[0])
+                        if isinstance(cmd, str):
+                            return cmd.strip()
+                except Exception:
+                    pass
+            return ""
+        if kind == "opencode_json":
+            try:
+                data = _read_json(cfg)
+                root = data.get("mcp")
+                if isinstance(root, dict) and isinstance(root.get(SERVER_NAME), dict):
+                    cmd = root[SERVER_NAME].get("command")
+                    if isinstance(cmd, list) and cmd:
+                        return str(cmd[0])
+                    if isinstance(cmd, str):
+                        return cmd.strip()
+            except Exception:
+                pass
+            return ""
+        if kind == "codex_cli_or_toml":
+            txt = _read_text(cfg) or ""
+            m_sec = re.search(
+                r"(?ms)^\s*\[mcp_servers\.(?:\"desktop-dashboard\"|desktop-dashboard)\](.*?)(?=^\s*\[|\Z)",
+                txt,
+            )
+            if m_sec:
+                m_cmd = re.search(r'^\s*command\s*=\s*["\']([^"\']+)["\']', m_sec.group(1), re.M)
+                if m_cmd:
+                    return m_cmd.group(1).strip()
+            return ""
+        if kind == "dsh_patch_yml":
+            txt = _read_text(cfg) or ""
+            m_blk = re.search(re.escape(DSH_START) + r"(.*?)" + re.escape(DSH_END), txt, re.S)
+            if m_blk:
+                m_cmd = re.search(r'^\s*command\s*:\s*["\']?([^"\'\r\n]+)', m_blk.group(1), re.M)
+                if m_cmd:
+                    return m_cmd.group(1).strip()
+            return ""
+        return ""
+
+    def _pythonw_diagnostic(self, spec, installed):
+        if not installed:
+            return False, ""
+        cmd = self._configured_command(spec)
+        if not cmd:
+            return False, ""
+        low = Path(cmd).name.lower()
+        if low in ("pythonw.exe", "pyw.exe"):
+            return True, f"当前挂载使用了 {low}（无标准错误输出通道），建议在设置页重新接入以切换为 python.exe"
+        return False, ""
+
     def status(self):
         cmd, base_args = self.python_exe, [str(self.bridge_path)]
         rows = []
         for s in self._specs():
+            installed = self._is_installed(s)
+            pyw_warn, cmd_warn = self._pythonw_diagnostic(s, installed)
             rows.append({
                 "id": s["id"],
                 "name": s["name"],
                 "tier": s["tier"],
                 "available": self._is_available(s),
-                "installed": self._is_installed(s),
+                "installed": installed,
+                "pythonw_warning": pyw_warn,
+                "command_warning": cmd_warn,
                 "config_path": str(s["config_path"]),
                 "notes": s["notes"],
             })

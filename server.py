@@ -62,6 +62,7 @@ except ImportError:
 
 from agent_bus import AgentBus, DEFAULT_MESSAGING_CONFIG, build_adapter_registry
 from mcp_manager import McpManager, detect_extra_client_available
+from orca_coop_observer import OrcaCoopObserver
 
 def _resolve_base_dir():
     """定位「程序目录」（存放 config.json / *.html / sounds / sensors 的那一层）。
@@ -5664,6 +5665,11 @@ def apply_settings_patch(cfg, payload):
             Handler.bus.adapters = build_adapter_registry(Handler.bus.base_dir, Handler.bus.mcfg)
         except Exception as exc:
             log("messaging 配置热生效失败：%s" % exc, "WARN")
+        if Handler.orca_observer is not None:
+            try:
+                Handler.orca_observer.update_config(cfg)
+            except Exception as exc:
+                log("orca_observer 配置热生效失败：%s" % exc, "WARN")
 
     return {
         "ok": True,
@@ -6199,6 +6205,7 @@ class Handler(BaseHTTPRequestHandler):
     agents = None
     bus = None
     mcp_mgr = None
+    orca_observer = None
     portrait = None
     cfg = None
     ui_state = None       # UIStateStore：布局 + 自定义 Agent 定义 + perf
@@ -6469,7 +6476,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/clients":
             return self._json({"clients": self.bus.list_clients()})
         if path == "/api/mcp/status":
-            return self._json(self.mcp_mgr.status())
+            st = self.mcp_mgr.status()
+            if self.orca_observer is not None:
+                st["orca_observer"] = self.orca_observer.get_status()
+            return self._json(st)
         if path == "/api/msg/sessions":
             caller = q1("caller") or None
             active_only = q1("active_only") in ("1", "true", "yes")
@@ -6862,6 +6872,7 @@ def main():
     agents = AgentCollector(cfg)
     bus = AgentBus(BASE_DIR, cfg, agent_collector=agents)
     mcp_mgr = McpManager(BASE_DIR)
+    orca_obs = OrcaCoopObserver(cfg, bus=bus, agent_collector=agents, log_fn=log)
     portrait = PortraitStore(BASE_DIR)
     atexit.register(portrait.close)
 
@@ -6901,13 +6912,30 @@ def main():
                 interval = max(interval, IDLE_INTERVALS["agent"])
             stop_evt.wait(interval)
 
+    def loop_orca():
+        orca_obs.set_running(True)
+        try:
+            while not stop_evt.is_set():
+                try:
+                    orca_obs.poll_once()
+                except Exception as exc:
+                    log(f"Orca 协同观测出错：{exc}", "WARN")
+                interval = max(0.5, float(orca_obs.poll_interval() or 2.0))
+                if idle.enabled() and idle.idle():
+                    interval = max(interval, 5.0)
+                stop_evt.wait(interval)
+        finally:
+            orca_obs.set_running(False)
+
     threading.Thread(target=loop_hw, daemon=True).start()
     threading.Thread(target=loop_agents, daemon=True).start()
+    threading.Thread(target=loop_orca, daemon=True).start()
 
     Handler.hw = hw
     Handler.agents = agents
     Handler.bus = bus
     Handler.mcp_mgr = mcp_mgr
+    Handler.orca_observer = orca_obs
     Handler.portrait = portrait
     Handler.cfg = cfg
     Handler.started_at = time.time()

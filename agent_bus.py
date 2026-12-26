@@ -269,6 +269,11 @@ DEFAULT_MESSAGING_CONFIG = {
         "doubao_effort": "medium",
         "doubao_model": "",
     },
+    "orca_observer": {
+        "enabled": True,
+        "poll_interval": 2.0,
+        "reader": "auto",
+    },
 }
 
 
@@ -947,6 +952,8 @@ class AgentBus:
         self._messages = []        # 完整消息队列（含未读正文，过期后清理正文仅留元数据）
         self._by_id = {}           # msg_id -> record
         self._by_call = {}         # call_id -> msg_id（防 MCP 超时重发）
+        self._external_messages = []   # 只读外部投影事件（如 Orca 编排），不落盘、不进 queued 收件箱
+        self._external_by_id = {}      # ext_id -> record（外部事件幂等去重）
         self._registered = {}      # session_id -> {id, client, title, project, last_seen, pid}
         self._cli_tasks = {}       # msg_id -> {event, status, reply_text, reply_id, started_at, finished_at}
 
@@ -1883,6 +1890,66 @@ class AgentBus:
             "reason": f"已通过 {client} CLI 自动唤醒并后台运行中，完成后将自动回信至收件箱（可调用 check_inbox 领取）",
         }
 
+    def ingest_external_events(self, events):
+        """只读投影外部协同事件（如 Orca 编排）到内存消息流并触发 SSE 推送。
+
+        严格隔离：
+        - 按事件 id 幂等去重；
+        - 强制状态为 delivered / replied，绝不进入 queued 收件箱，不干扰 check_inbox / ack；
+        - 仅驻留内存，绝不写入或污染 messages-journal.json 的真实 MCP 队列。
+        """
+        if not events:
+            return 0
+        added = 0
+        now = round(time.time(), 3)
+        with self.lock:
+            for raw in events:
+                if not isinstance(raw, dict):
+                    continue
+                eid = str(raw.get("id") or "").strip()
+                if not eid or eid in self._external_by_id or eid in self._by_id:
+                    continue
+                state = "replied" if str(raw.get("state") or "") == "replied" else "delivered"
+                created_at = float(raw.get("created_at") or now)
+                delivered_at = float(raw.get("delivered_at") or created_at)
+                replied_at = raw.get("replied_at")
+                rec = {
+                    "id": eid,
+                    "from": str(raw.get("from") or ""),
+                    "from_client": str(raw.get("from_client") or "custom"),
+                    "from_title": str(raw.get("from_title") or ""),
+                    "to": str(raw.get("to") or ""),
+                    "to_client": str(raw.get("to_client") or "custom"),
+                    "to_title": str(raw.get("to_title") or ""),
+                    "chain_id": str(raw.get("chain_id") or ("ext-" + eid)),
+                    "pass": int(raw.get("pass") or 1),
+                    "reply_to": raw.get("reply_to"),
+                    "replied_by": raw.get("replied_by"),
+                    "require_reply": bool(raw.get("require_reply", False)),
+                    "channel": str(raw.get("channel") or "orca_orch"),
+                    "event_kind": str(raw.get("event_kind") or ""),
+                    "silent_voice": bool(raw.get("silent_voice", False)),
+                    "state": state,
+                    "reason": str(raw.get("reason") or ""),
+                    "preview": str(raw.get("preview") or ""),
+                    "created_at": round(created_at, 3),
+                    "delivered_at": round(delivered_at, 3),
+                    "replied_at": round(float(replied_at), 3) if replied_at is not None else None,
+                    "silent_ack": False,
+                }
+                self._external_messages.append(rec)
+                self._external_by_id[eid] = rec
+                added += 1
+
+            if added > 0:
+                if len(self._external_messages) > 200:
+                    overflow = self._external_messages[:-200]
+                    self._external_messages = self._external_messages[-200:]
+                    for old in overflow:
+                        self._external_by_id.pop(old["id"], None)
+                self._bump_locked()
+        return added
+
     @staticmethod
     def _public_summary(m):
         return {
@@ -1899,6 +1966,8 @@ class AgentBus:
             "replied_by": m.get("replied_by"),
             "require_reply": m.get("require_reply", False),
             "channel": m.get("channel", "mcp_inbox"),
+            "event_kind": m.get("event_kind") or "",
+            "silent_voice": bool(m.get("silent_voice", False)),
             "state": m["state"],
             "reason": m.get("reason", ""),
             "preview": m.get("preview", ""),
@@ -1909,12 +1978,17 @@ class AgentBus:
         }
 
     def snapshot(self, limit=30):
-        """供仪表盘、小组件与 SSE 推送使用的消息快照。"""
+        """供仪表盘、小组件与 SSE 推送使用的消息快照（合并真实 MCP 消息与只读外部投影事件）。"""
         now = time.time()
         with self.lock:
             self._prune_locked(now)
             queued = sum(1 for m in self._messages if m["state"] == "queued")
-            recent = [self._public_summary(m) for m in reversed(self._messages[-limit:])]
+            if self._external_messages:
+                merged = list(self._messages[-limit:]) + list(self._external_messages[-limit:])
+                merged.sort(key=lambda m: (float(m.get("created_at") or 0.0), str(m.get("id") or "")))
+                recent = [self._public_summary(m) for m in reversed(merged[-limit:])]
+            else:
+                recent = [self._public_summary(m) for m in reversed(self._messages[-limit:])]
             reg_count = len(self._registered)
             ver = self.version
         return {

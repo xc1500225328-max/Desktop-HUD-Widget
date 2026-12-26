@@ -17,7 +17,41 @@ import sys
 import urllib.parse
 import urllib.request
 
-API = os.environ.get("DESKTOP_DASHBOARD_API", "http://127.0.0.1:8780").rstrip("/")
+DEFAULT_PORT = 8780
+HOOK_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _read_server_port():
+    try:
+        with open(os.path.join(HOOK_DIR, "server.port"), "r", encoding="utf-8") as f:
+            port = int(f.read().strip())
+        if 1 <= port <= 65535:
+            return port
+    except Exception:
+        pass
+    return None
+
+
+def _read_config_port():
+    try:
+        with open(os.path.join(HOOK_DIR, "config.json"), "r", encoding="utf-8-sig") as f:
+            port = int(json.load(f).get("port") or 0)
+        if 1 <= port <= 65535:
+            return port
+    except Exception:
+        pass
+    return None
+
+
+def resolve_api():
+    env_api = (os.environ.get("DESKTOP_DASHBOARD_API") or "").strip()
+    if env_api:
+        return env_api.rstrip("/")
+    port = _read_server_port() or _read_config_port() or DEFAULT_PORT
+    return f"http://127.0.0.1:{port}"
+
+
+API = resolve_api()
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

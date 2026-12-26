@@ -1084,6 +1084,11 @@ html[data-theme="frost"] .onode-orb img.inv-light{filter:invert(1)}
 .mrow:hover{background:var(--sub2);border-color:rgba(92,184,255,.34)}
 .mrow.queued{background:rgba(242,166,68,.09);border-color:rgba(242,166,68,.28)}
 .mroute{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:11px;color:var(--dim)}
+.msrc{
+  font-family:var(--mono);font-size:9.5px;font-weight:700;padding:0 5px;border-radius:4px;
+  flex:none;letter-spacing:.02em;background:rgba(92,184,255,.14);color:var(--blue);
+}
+.msrc.orca{background:rgba(157,140,255,.18);color:#b7a8ff}
 .mtxt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
 .mtag{
   font-size:10px;padding:1px 6px;border-radius:5px;flex:none;
@@ -1906,7 +1911,7 @@ html[data-vp="compact"] .orbit-flow-dash{animation:none !important}
 
     <div class="panel mcp-panel" data-mod="mcp">
       <div class="p-head">
-        <span class="p-title"><i class="dot" style="background:var(--blue)"></i>MCP 互通实时消息流</span>
+        <span class="p-title"><i class="dot" style="background:var(--blue)"></i>MCP · Orca 协同互通流</span>
         <span class="mcp-flow-pill" id="mcpFlowPill"><i class="fp-dot"></i><span id="mcpFlowTxt">星轨扫描中…</span></span>
         <span class="p-right">
           <span id="mcpOnlineTxt">0 已接入</span>
@@ -3647,6 +3652,8 @@ function buildOrbitModel() {
         spotlight: false,
         count: 0,
         state: m.state,
+        channel: m.channel || "mcp_inbox",
+        event_kind: m.event_kind || "",
         preview: m.preview || "",
         ts,
       };
@@ -3656,12 +3663,16 @@ function buildOrbitModel() {
         cur.spotlight = true;
         cur.preview = m.preview || cur.preview;
         cur.state = m.state;
+        cur.channel = m.channel || cur.channel;
+        cur.event_kind = m.event_kind || cur.event_kind;
       }
       if (ts >= cur.ts) {
         cur.ts = ts;
         if (!cur.spotlight) {
           cur.preview = m.preview || cur.preview;
           cur.state = m.state;
+          cur.channel = m.channel || cur.channel;
+          cur.event_kind = m.event_kind || cur.event_kind;
         }
       }
       activeRouteMap.set(rKey, cur);
@@ -3745,7 +3756,7 @@ function renderOrbit(force = false) {
     W, H, theme, profile, hoveredMsgId || "",
     model.queuedTotal, model.freshQueuedCount, model.linkedCount, model.onlineCount, model.isLiveExchanging ? 1 : 0,
     model.nodes.map((n) => `${n.id}:${n.tier}:${n.working}:${n.activeSessions}:${n.unread}:${n.hasQueuedMsg ? 1 : 0}`).join(","),
-    model.activeRoutes.map((r) => `${r.key}:${r.queued ? 1 : 0}:${r.spotlight ? 1 : 0}:${r.count}`).join(","),
+    model.activeRoutes.map((r) => `${r.key}:${r.queued ? 1 : 0}:${r.spotlight ? 1 : 0}:${r.channel || ""}:${r.count}`).join(","),
     model.memoryRoutes.map((r) => r.key).join(","),
   ].join("|");
 
@@ -4208,9 +4219,12 @@ function renderOrbit(force = false) {
     const fLbl = focusRoute.from === "user" ? "仪表盘" : brandOf(focusRoute.from).label;
     const tLbl = focusRoute.to === "user" ? "仪表盘" : brandOf(focusRoute.to).label;
     const isBi = routeSet.has(`${focusRoute.to}->${focusRoute.from}`);
-    const arrow = isBi ? "⇄" : "⇢";
-    const prefix = focusRoute.spotlight && !model.isLiveExchanging ? "轨迹回放"
-      : (focusRoute.queued ? "待领传输" : "正在互通");
+    const isSame = focusRoute.from === focusRoute.to && focusRoute.from !== "user";
+    const arrow = isSame ? "↻" : (isBi ? "⇄" : "⇢");
+    const isOrca = focusRoute.channel === "orca_orch";
+    const prefix = focusRoute.spotlight && !model.isLiveExchanging
+      ? (isOrca ? "Orca 回放" : "轨迹回放")
+      : (focusRoute.queued ? "待领传输" : (isOrca ? "Orca 协同" : "正在互通"));
     const prev = focusRoute.preview ? ` · ${focusRoute.preview}` : "";
     banner.className = "orbit-banner show" + (focusRoute.queued ? " queued" : "");
     banner.innerHTML = `<span>✦ ${esc(prefix)}</span><span class="ob-arrow">${esc(fLbl)} ${arrow} ${esc(tLbl)}</span><span>${esc(prev)}</span>`;
@@ -4236,13 +4250,16 @@ function renderMessages(m) {
   feedEl.classList.toggle("is-empty", items.length === 0);
   feedEl.innerHTML = items.length ? items.map((it) => {
     const qCls = it.state === "queued" ? " queued" : "";
+    const isOrca = it.channel === "orca_orch";
+    const srcChip = `<span class="msrc${isOrca ? " orca" : ""}">${isOrca ? "Orca" : "MCP"}</span>`;
     return `<div class="mrow${qCls}" data-mid="${esc(it.id || "")}" title="悬停在星轨中回放此消息路线">
+      ${srcChip}
       <span class="mroute">${iconHtml(it.from_client, true)}<span>→</span>${iconHtml(it.to_client, true)}</span>
       <span class="mtxt">${esc(it.preview || "(无正文)")}</span>
       <span class="mtag">${esc(MSG_ST[it.state] || it.state)}</span>
       <span class="mtime">${fmtTimeShort(it.created_at || it.ts)}</span>
     </div>`;
-  }).join("") : '<div class="mcp-empty-line">暂无跨 Agent 互通消息 · 星轨已就绪，可通过 MCP 随时收发</div>';
+  }).join("") : '<div class="mcp-empty-line">暂无跨 Agent 互通消息 · 星轨已就绪，可通过 MCP / Orca 实时联动</div>';
   renderOrbit();
 }
 
@@ -4445,7 +4462,9 @@ const VoiceAgents = (() => {
   };
   const GAP_MS = 250;            // 句间间隔，防止人声相撞
   const COOLDOWN_MS = 1800;      // 同 Agent 同事件冷却（1.5~2s）
-  const IDLE_EXIT_MS = 30000;    // 协作态静置多久后退回单 Agent 静音
+  const COMPLETE_DEDUP_MS = 12000; // complete 消息播报后抑制短时间内同客户端状态跳变双播
+  const IDLE_EXIT_MS = 30000;    // 协作态在全部参与方完工静置多久后退回单 Agent 静音
+  const MAX_COOP_HOLD_MS = 20 * 60 * 1000; // 安全兜底上限（20 分钟），防止异常卡死会话永久挂起协作态
   const MAX_QUEUE = 3;           // 队列容量上限
   const MAX_MESSAGES_SEEN = 400; // 去重集合上限，防止长跑内存增长
 
@@ -4481,6 +4500,7 @@ const VoiceAgents = (() => {
   let prevStatus = new Map();    // agent id -> 上一次状态
   let seenMsg = new Set();       // 已处理过的消息 id（防刷新/重放重复播报）
   let lastOneShot = new Map();   // key -> 上次播报时间戳
+  let lastCompleteMsgAt = new Map(); // client -> 最近一次通过消息播报 complete 的时间戳
   let queue = [];
   let playing = false;
   let audioEl = null;            // 复用的单个 Audio 实例
@@ -4508,33 +4528,64 @@ const VoiceAgents = (() => {
    * Agent 各聊各的、彼此没有任何派单，也会被判定成协作态并全程播报。
    * 并发不等于协作，这个判据已彻底移除。
    */
-  let lastCrossAt = 0;           // 最近一条真实跨 Agent 消息的时间戳
+  let lastCrossAt = 0;           // 最近一条真实协作消息或协作参与方完工的时间戳
+  let coopEnteredAt = 0;         // 本轮协作进入时间戳（用于 20 分钟安全上限）
+
+  function hasActiveCoopParticipant() {
+    if (!coopClients.size) return false;
+    for (const info of prevStatus.values()) {
+      if (!info) continue;
+      if ((info.st === "working" || info.st === "thinking") && coopClients.has(norm(info.src))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   function enterCoop(reason, clients) {
-    lastCrossAt = now();
+    const t = now();
+    lastCrossAt = t;
     if (clients) for (const c of clients) if (c) coopClients.add(norm(c));
     if (!coop) {
       coop = true;
+      coopEnteredAt = t;
       hint("协作态 · " + (reason || "跨 Agent 派单"));
     }
-    // 有新协作事件就撤销退场计时，等最后一次协作后静置 IDLE_EXIT_MS 才退
+    // 有新协作事件就撤销退场计时，等所有参与方完工且静置 IDLE_EXIT_MS 后才退
     if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
   }
   function maybeExitCoop() {
     if (!coop || idleTimer) return;
-    const remain = IDLE_EXIT_MS - (now() - lastCrossAt);
+    const t = now();
+    const held = coopEnteredAt ? (t - coopEnteredAt) : 0;
+    if (hasActiveCoopParticipant() && held < MAX_COOP_HOLD_MS) {
+      const waitMs = Math.max(1000, Math.min(IDLE_EXIT_MS, MAX_COOP_HOLD_MS - held));
+      idleTimer = setTimeout(() => {
+        idleTimer = 0;
+        if (!coop) return;
+        maybeExitCoop();
+      }, waitMs);
+      return;
+    }
+    const remain = IDLE_EXIT_MS - (t - lastCrossAt);
     if (remain <= 0) { exitCoopNow(); return; }
     idleTimer = setTimeout(() => {
       idleTimer = 0;
       if (!coop) return;
-      // 复查：静置期间没有再发生跨 Agent 协作才真正退回静音态
-      if (now() - lastCrossAt >= IDLE_EXIT_MS) exitCoopNow();
+      const t2 = now();
+      const held2 = coopEnteredAt ? (t2 - coopEnteredAt) : 0;
+      if (hasActiveCoopParticipant() && held2 < MAX_COOP_HOLD_MS) {
+        maybeExitCoop();
+        return;
+      }
+      if (t2 - lastCrossAt >= IDLE_EXIT_MS) exitCoopNow();
       else maybeExitCoop();
     }, remain);
   }
   function exitCoopNow() {
     if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
     coop = false;
+    coopEnteredAt = 0;
     coopClients = new Set();
     hint("单 Agent 静音态");
   }
@@ -4698,6 +4749,8 @@ const VoiceAgents = (() => {
       return;
     }
 
+    const hadActiveCoop = coop && hasActiveCoopParticipant();
+
     // 状态跳变 -> 里程碑事件。
     // 是否发声由 speak() 判定：协作态 + 该客户端确实参与过本次跨 Agent 协作。
     // 单个 Agent 自说自话、或两个互不相干的会话并行，都不会响。
@@ -4713,7 +4766,11 @@ const VoiceAgents = (() => {
       } else if (c.st === "idle" || c.st === "ended") {
         if (p.st === "working" || p.st === "thinking" ||
             p.st === "stuck" || p.st === "waiting") {
-          speak(client, "complete");              // 完成，进入待验收
+          // 防双播：刚由 worker_done / reply_to 消息播过 complete 时，短窗口内不再重复播
+          const lc = lastCompleteMsgAt.get(norm(client)) || 0;
+          if (now() - lc >= COMPLETE_DEDUP_MS) {
+            speak(client, "complete");            // 完成，进入待验收
+          }
         }
       } else if (c.st === "waiting") {
         speak(client, "alert");                   // 等待人工确认
@@ -4723,6 +4780,15 @@ const VoiceAgents = (() => {
     }
 
     prevStatus = cur;
+    if (coop) {
+      const stillActiveCoop = hasActiveCoopParticipant();
+      if (hadActiveCoop && !stillActiveCoop) {
+        // 全部协作参与方刚刚完工：从此刻起给予 IDLE_EXIT_MS 退场缓冲
+        lastCrossAt = Math.max(lastCrossAt, now());
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
+      }
+      maybeExitCoop();
+    }
   }
 
   // 只播「足够新」的消息：首屏两条路径的 limit 不同（/api/summary 15 条 vs SSE 30 条），
@@ -4776,11 +4842,29 @@ const VoiceAgents = (() => {
       if (from === "user") continue;
       // to 为 user 是 Agent 回信给用户，不是 Agent 之间的协作，同样不算。
       if (to === "user") continue;
-      const cross = from && to && from !== to;
-      // 这是唯一能点亮协作态的入口：真实发生在两个 Agent 之间的消息，
-      // 且双方都进入本次协作的播报白名单。
-      if (cross) {
-        enterCoop("跨 Agent 派单 · " + from + " → " + to, [from, to]);
+      const fromId = String(m.from || "").trim();
+      const toId = String(m.to || "").trim();
+      const diffClient = !!(from && to && from !== to);
+      // 放行同客户端不同会话协同（例如 Orca 协调者 AGY → Worker AGY）
+      const sameClientMultiSession = !!(from && to && from === to && fromId && toId && fromId !== toId);
+      const cross = diffClient || sameClientMultiSession;
+      if (!cross) continue;
+
+      const rawKind = String(m.event_kind || "").trim().toLowerCase();
+      const kind = rawKind || (m.reply_to ? "complete" : "dispatch");
+      const silentVoice = !!m.silent_voice || kind === "status";
+      const srcTag = m.channel === "orca_orch" ? "Orca 协同" : "跨 Agent 派单";
+
+      // 真实协作消息点亮协作态并将参与双方加入播报白名单
+      enterCoop(srcTag + " · " + from + " → " + to, [from, to]);
+      if (silentVoice) continue;
+
+      if (kind === "complete") {
+        lastCompleteMsgAt.set(from, now());
+        speak(from, "complete");
+      } else if (kind === "alert") {
+        speak(from, "alert");
+      } else {
         speak(from, "dispatch");
         speak(to, "receive");
       }

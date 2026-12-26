@@ -17,12 +17,14 @@ import argparse
 import json
 import os
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
 DEFAULT_PORT = 8780
+DEFAULT_HEARTBEAT_SEC = 120.0
 BRIDGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -78,12 +80,17 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class BridgeState:
-    def __init__(self, api, default_client=None, default_session=None, pinned=False):
+    def __init__(self, api, default_client=None, default_session=None, pinned=False, heartbeat_sec=DEFAULT_HEARTBEAT_SEC):
         self.api = api.rstrip("/")
         # pinned=True 表示端点由用户显式指定（--api / 环境变量），不再自动重定位
         self.pinned = pinned
         self.registered_id = default_session
         self.registered_client = default_client
+        self.heartbeat_sec = max(0.0, float(heartbeat_sec or 0.0))
+        self._hb_lock = threading.Lock()
+        self._hb_stop = threading.Event()
+        self._hb_thread = None
+        self._hb_identity = (None, None)
 
     def _relocate(self):
         """仪表重启后端口可能变化，按 server.port 重新定位一次端点。
@@ -184,18 +191,84 @@ class BridgeState:
 
         return None, self.registered_client
 
-    def touch_registration(self, caller_id, caller_client):
+    def resolve_startup_identity(self, init_params=None):
+        """解析 initialize 阶段的签到身份（不覆盖显式 register_session / _meta 逻辑）。"""
+        caller_id, caller_client = self.detect_caller(init_params if isinstance(init_params, dict) else {})
+        if caller_id:
+            return caller_id, caller_client or self.registered_client or "custom"
+        client = str(self.registered_client or "").strip().lower()
+        if not client and isinstance(init_params, dict):
+            cinfo = init_params.get("clientInfo")
+            if isinstance(cinfo, dict) and cinfo.get("name"):
+                raw = str(cinfo["name"]).strip().lower()
+                for cand in ("antigravity", "claude", "codex", "codebuddy", "deepseek", "doubao", "cursor", "trae"):
+                    if cand in raw:
+                        client = cand
+                        break
+                if not client:
+                    client = "custom"
+        if not client:
+            return None, None
+        return f"{client}:mcp-{os.getpid()}", client
+
+    def touch_registration(self, caller_id, caller_client, title=None):
         if not caller_id:
             return
+        with self._hb_lock:
+            self._hb_identity = (caller_id, caller_client or self.registered_client or "custom")
+        payload = {
+            "session_id": caller_id,
+            "client": caller_client or "custom",
+            "project": os.getcwd(),
+            "pid": os.getpid(),
+        }
+        if title:
+            payload["title"] = title
         try:
-            self.http_json("POST", "/api/msg/register", {
-                "session_id": caller_id,
-                "client": caller_client or "custom",
-                "project": os.getcwd(),
-                "pid": os.getpid(),
-            }, timeout=2.0)
+            self.http_json("POST", "/api/msg/register", payload, timeout=2.0)
         except Exception:
             pass
+
+    def start_heartbeat(self, init_params=None):
+        """在 initialize 后异步触发首次签到，并启动后台守护心跳线程（默认 120s 续期）。"""
+        cid, cclient = self.resolve_startup_identity(init_params)
+        if not cid:
+            return
+        with self._hb_lock:
+            self._hb_identity = (cid, cclient)
+            if self._hb_thread is not None and self._hb_thread.is_alive():
+                return
+            self._hb_stop.clear()
+
+            def _beat():
+                # 首次签到异步执行，绝不阻塞 initialize 握手返回
+                init_title = f"{cclient} MCP 桥接" if ":mcp-" in cid else None
+                self.touch_registration(cid, cclient, title=init_title)
+                if self.heartbeat_sec <= 0:
+                    return
+                while not self._hb_stop.wait(self.heartbeat_sec):
+                    with self._hb_lock:
+                        cur_id, cur_client = self._hb_identity
+                    if self.registered_id:
+                        cur_id = self.registered_id
+                        cur_client = self.registered_client or cur_client
+                    if cur_id:
+                        t_label = f"{cur_client} MCP 桥接" if ":mcp-" in str(cur_id) else None
+                        self.touch_registration(cur_id, cur_client, title=t_label)
+
+            t = threading.Thread(target=_beat, name="mcp-bridge-heartbeat", daemon=True)
+            self._hb_thread = t
+            t.start()
+
+    def stop_heartbeat(self):
+        self._hb_stop.set()
+        with self._hb_lock:
+            t = self._hb_thread
+        if t is not None and t.is_alive():
+            try:
+                t.join(timeout=0.5)
+            except Exception:
+                pass
 
 
 TOOLS = [
@@ -525,61 +598,78 @@ def main():
     ap.add_argument("--client", default=os.environ.get("DESKTOP_DASHBOARD_CLIENT") or None,
                     help="可选：默认客户端标识（claude/antigravity/codex/deepseek 等）")
     ap.add_argument("--session", default=None, help="可选：默认会话 ID")
+    env_hb = os.environ.get("DESKTOP_DASHBOARD_HEARTBEAT_SEC", "").strip()
+    try:
+        default_hb = float(env_hb) if env_hb else DEFAULT_HEARTBEAT_SEC
+    except ValueError:
+        default_hb = DEFAULT_HEARTBEAT_SEC
+    ap.add_argument("--heartbeat", type=float, default=default_hb,
+                    help="可选：后台签到保活间隔秒数（默认 120，设为 0 关闭）")
     args = ap.parse_args()
 
     api, _source = resolve_api(args.api)
     # 只有用户显式给了 --api 或环境变量时才锁定端点，否则允许运行期跟随 server.port
     pinned = bool(str(args.api or "").strip() or os.environ.get("DESKTOP_DASHBOARD_API", "").strip())
-    state = BridgeState(api, default_client=args.client, default_session=args.session, pinned=pinned)
+    state = BridgeState(
+        api,
+        default_client=args.client,
+        default_session=args.session,
+        pinned=pinned,
+        heartbeat_sec=args.heartbeat,
+    )
 
-    for raw_line in sys.stdin.buffer:
-        line = raw_line.decode("utf-8", "replace").strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except Exception:
-            continue
+    try:
+        for raw_line in sys.stdin.buffer:
+            line = raw_line.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
 
-        req_id = msg.get("id")
-        method = msg.get("method")
-        params = msg.get("params") or {}
+            req_id = msg.get("id")
+            method = msg.get("method")
+            params = msg.get("params") or {}
 
-        # 通知类消息没有 id，不回复
-        if req_id is None:
-            continue
+            # 通知类消息没有 id，不回复
+            if req_id is None:
+                continue
 
-        if method == "initialize":
-            client_proto = params.get("protocolVersion") or PROTOCOL_VERSION
-            write_rpc({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": client_proto,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "desktop-dashboard", "version": "2.0.0"},
-                },
-            })
-        elif method == "ping":
-            write_rpc({"jsonrpc": "2.0", "id": req_id, "result": {}})
-        elif method == "tools/list":
-            write_rpc({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
-        elif method == "tools/call":
-            res = handle_tool_call(state, params)
-            write_rpc({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(res["data"], ensure_ascii=False, indent=2)}],
-                    "isError": bool(res["isError"]),
-                },
-            })
-        else:
-            write_rpc({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Method not found: {method}"},
-            })
+            if method == "initialize":
+                client_proto = params.get("protocolVersion") or PROTOCOL_VERSION
+                state.start_heartbeat(params)
+                write_rpc({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": client_proto,
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "serverInfo": {"name": "desktop-dashboard", "version": "2.0.0"},
+                    },
+                })
+            elif method == "ping":
+                write_rpc({"jsonrpc": "2.0", "id": req_id, "result": {}})
+            elif method == "tools/list":
+                write_rpc({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
+            elif method == "tools/call":
+                res = handle_tool_call(state, params)
+                write_rpc({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(res["data"], ensure_ascii=False, indent=2)}],
+                        "isError": bool(res["isError"]),
+                    },
+                })
+            else:
+                write_rpc({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"Method not found: {method}"},
+                })
+    finally:
+        state.stop_heartbeat()
 
 
 if __name__ == "__main__":

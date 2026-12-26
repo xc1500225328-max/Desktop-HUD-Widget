@@ -2380,8 +2380,12 @@ function mcpClientListHtml() {
   return rows.map((c) => {
     const badges = [
       c.installed ? '<span class="badge ok">已接入</span>' : "",
+      c.pythonw_warning ? '<span class="badge warn" title="' + esc(c.command_warning || "使用了 pythonw.exe") + '">pythonw 提示</span>' : "",
       c.available ? '<span class="badge det">本机已安装</span>' : '<span class="badge">未检测到</span>',
     ].join("");
+    const warnLine = c.pythonw_warning && c.command_warning
+      ? '<div class="mcp-note" style="color:var(--warn)">⚠ ' + esc(c.command_warning) + '</div>'
+      : "";
     const btn = c.installed
       ? '<button class="btn danger tiny" data-mcp-act="uninstall" data-mcp-cid="' + esc(c.id) + '" type="button">移除 MCP</button>'
       : '<button class="btn ok tiny" data-mcp-act="install" data-mcp-cid="' + esc(c.id) + '" type="button">一键添加</button>';
@@ -2391,6 +2395,7 @@ function mcpClientListHtml() {
         '<div class="mcp-name"><span>' + esc(c.name) + '</span>' + badges + '</div>' +
         '<div class="mcp-path" title="' + esc(c.config_path) + '">' + esc(c.config_path) + '</div>' +
         '<div class="mcp-note">' + esc(c.notes) + '</div>' +
+        warnLine +
       '</div>' +
       '<div class="mcp-act">' + btn + '</div>' +
     '</div>';
@@ -2415,6 +2420,8 @@ function htmlMessaging() {
   const m = c.messaging || {};
   const clients = m.clients || {};
   const runner = m.cli_runner || {};
+  const orcaObsCfg = Object.assign({ enabled: true, poll_interval: 2.0, reader: "auto" }, m.orca_observer || {});
+  const orcaObsRt = (md && md.orca_observer) || null;
   const mode = m.require_reply_mode || "when_needed";
   const md = APP.mcpData;
   const allMcp = (md && md.clients) || [];
@@ -2518,6 +2525,26 @@ function htmlMessaging() {
     clientRows +
   '</div>' +
   '<div class="card">' +
+    '<div class="card-title">Orca 协同事件只读观测（orca_observer）' +
+      (orcaObsRt ? '<span class="badge' + (orcaObsRt.enabled && orcaObsRt.running && !orcaObsRt.last_error ? " ok" : "") + '" style="margin-left:auto">' +
+        esc(orcaObsRt.enabled ? ("运行中 · " + (orcaObsRt.reader || "auto")) : "已停用") + '</span>' : '') +
+    '</div>' +
+    '<p class="card-note">只读监听 Orca orchestration.db 变更，将多 Agent 派单/完成/告警同步投影到星轨与协同语音，不写入 Orca 数据库，也不污染 MCP 收件箱。</p>' +
+    '<div class="fld"><div class="fld-label">启用 Orca 协同观测<small>messaging.orca_observer.enabled</small></div>' +
+      '<div class="fld-ctl"><input type="checkbox" data-orcaobs="enabled" data-kind="bool"' + (orcaObsCfg.enabled === false ? "" : " checked") + '></div></div>' +
+    '<div class="fld"><div class="fld-label">轮询检测间隔<small>仅在 db/wal mtime 变化时才执行只读查询</small></div>' +
+      '<div class="fld-ctl"><input type="number" min="0.5" max="30" step="0.5" value="' + esc(orcaObsCfg.poll_interval) + '" data-orcaobs="poll_interval" data-kind="num"><span class="hint">0.5 ~ 30 秒</span></div></div>' +
+    '<div class="fld"><div class="fld-label">只读读取器<small>自动绕过 Python 3.12 旧版 sqlite3 触发器兼容限制</small></div>' +
+      '<div class="fld-ctl"><select data-orcaobs="reader" data-kind="str" style="max-width:220px">' +
+        ["auto", "sqlite3", "node", "orca_cli"].map((r) => '<option value="' + r + '"' + (String(orcaObsCfg.reader || "auto") === r ? " selected" : "") + '>' + r + '</option>').join("") +
+      '</select></div></div>' +
+    (orcaObsRt ? '<div class="mcp-note" style="margin-top:6px">实时状态：reader=' + esc(orcaObsRt.reader || "none") +
+      ' · seq=' + esc(orcaObsRt.last_sequence || 0) +
+      ' · dispatch_rowid=' + esc(orcaObsRt.last_dispatch_rowid || 0) +
+      (orcaObsRt.last_error ? (' · <span style="color:var(--warn)">异常：' + esc(orcaObsRt.last_error) + '</span>') : '') +
+      '</div>' : '') +
+  '</div>' +
+  '<div class="card">' +
     '<div class="card-title">CLI 主动派单（cli_runner）</div>' +
     '<p class="card-note">允许把消息直接交给各客户端的命令行执行器跑一轮。</p>' +
     runnerRows +
@@ -2602,6 +2629,19 @@ function bindMessaging() {
       const p = pend("messaging");
       if (!p.messaging) p.messaging = {};
       p.messaging.cli_runner = full;
+      markDirty("messaging", null, null);
+      return;
+    }
+    if (t.dataset.orcaobs) {
+      const k = t.dataset.orcaobs, kind = t.dataset.kind;
+      let v = t.value;
+      if (kind === "bool") v = t.checked;
+      else if (kind === "num") v = clampNum(parseFloat(t.value) || 2.0, 0.5, 30);
+      const full = Object.assign({ enabled: true, poll_interval: 2.0, reader: "auto" }, (cfg().messaging || {}).orca_observer || {});
+      full[k] = v;
+      const p = pend("messaging");
+      if (!p.messaging) p.messaging = {};
+      p.messaging.orca_observer = full;
       markDirty("messaging", null, null);
     }
   });

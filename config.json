@@ -45,6 +45,11 @@
       "deepseek": { "enabled": true },
       "doubao": { "enabled": true },
       "custom": { "enabled": true }
+    },
+    "orca_observer": {
+      "enabled": true,
+      "poll_interval": 2.0,
+      "reader": "auto"
     }
   },
   "cards": [

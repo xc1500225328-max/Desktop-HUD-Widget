@@ -125,7 +125,7 @@ if ($SkipServerBuild) {
             --distpath (Join-Path $BuildDir 'dist') `
             --workpath (Join-Path $BuildDir 'work') `
             --specpath (Join-Path $BuildDir 'spec') `
-            --hidden-import psutil --hidden-import agent_bus --hidden-import mcp_manager `
+            --hidden-import psutil --hidden-import agent_bus --hidden-import mcp_manager --hidden-import orca_coop_observer `
             --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
             server.py 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host $_ }
         $pyiExit = $LASTEXITCODE
