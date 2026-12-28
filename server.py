@@ -1272,7 +1272,11 @@ class _PdhCounterItemD(ctypes.Structure):
 
 
 class _GpuVramMonitor:
-    """读取 Windows GPU 进程专用显存（PDH 优先，NVML 兜底），零子进程开销。"""
+    """读取 Windows GPU 进程实际驻留显存（PDH Local Usage 优先，Dedicated 兜底，NVML 补充），零子进程开销。
+
+    注：Windows PDH 的 Dedicated Usage 统计进程挂账配额，长期运行 3D 渲染软件时常出现
+    单进程虚高甚至超过物理显存总量；Local Usage 反映当前实际驻留在本地物理显存中的大小。
+    """
 
     PDH_FMT_LARGE = 0x00000400
 
@@ -1302,7 +1306,15 @@ class _GpuVramMonitor:
             c = ctypes.c_void_p()
             if pdh.PdhOpenQueryW(None, 0, ctypes.byref(q)) != 0:
                 return
-            if pdh.PdhAddEnglishCounterW(q, r"\GPU Process Memory(*)\Dedicated Usage", 0, ctypes.byref(c)) != 0:
+            added = False
+            for path in (
+                r"\GPU Process Memory(*)\Local Usage",
+                r"\GPU Process Memory(*)\Dedicated Usage",
+            ):
+                if pdh.PdhAddEnglishCounterW(q, path, 0, ctypes.byref(c)) == 0:
+                    added = True
+                    break
+            if not added:
                 pdh.PdhCloseQuery(q)
                 return
             self._pdh = pdh
@@ -1335,6 +1347,8 @@ class _GpuVramMonitor:
             items = ctypes.cast(buf, ctypes.POINTER(_PdhCounterItemW))
             by_pid = {}
             for i in range(item_cnt.value):
+                if items[i].FmtValue.CStatus not in (0, 1):
+                    continue
                 val = items[i].FmtValue.largeValue
                 if val <= 0:
                     continue

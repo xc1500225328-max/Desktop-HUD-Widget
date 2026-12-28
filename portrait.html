@@ -2888,7 +2888,7 @@ function renderHw(h, pushPoint = true) {
     const pct = Math.min(100, Math.max(2, (p.vram_mb / vramCeil) * 100));
     const lv = p.vram_mb >= 8192 ? "bad" : p.vram_mb >= 3072 ? "warn" : "vram";
     const cnt = p.count > 1 ? `<span class="pcnt">×${p.count}</span>` : "";
-    return `<div class="prow" title="PID ${p.pid} · 内存 ${fmtMb(p.mem_mb)}">
+    return `<div class="prow" title="PID ${p.pid} · 实际驻留显存 ${fmtMb(p.vram_mb)} · 系统内存 ${fmtMb(p.mem_mb)}">
       <div class="pname"><span>${esc(p.name)}</span>${cnt}</div>
       <div class="pbar ${lv}"><i style="width:${pct.toFixed(1)}%"></i></div>
       <span class="pval">${fmtMb(p.vram_mb)}</span>
